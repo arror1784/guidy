@@ -1,6 +1,8 @@
 #include "destinations.h"
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
+#include <LittleFS.h>
 #include <Preferences.h>
 
 #include "guidy_icons.h"
@@ -30,6 +32,72 @@ size_t listCount = 0;
 Preferences prefs;
 constexpr const char *kNs = "guidy";
 
+// data/destinations.json (LittleFS) 읽기. 형식 오류·파일 없음이면 false → 내장 기본 목록 사용
+//   { "destinations": [ { "id": 1, "key": "wildstorm", "name": "와일드스톰", "icon": "coaster",
+//                         "beacon": 1, "lat": 36.1, "lon": 127.4 }, ... ] }   (lat/lon 은 선택)
+bool loadJson() {
+  if (!LittleFS.begin(false)) {
+    Serial.println("[dest] LittleFS 없음 → 내장 목록 사용 (pio run -t uploadfs 로 올릴 수 있음)");
+    return false;
+  }
+  File f = LittleFS.open("/destinations.json", "r");
+  if (!f) {
+    Serial.println("[dest] /destinations.json 없음 → 내장 목록 사용");
+    return false;
+  }
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, f);
+  f.close();
+  if (err) {
+    Serial.printf("[dest] !! JSON 형식 오류: %s → 내장 목록 사용\n", err.c_str());
+    return false;
+  }
+  JsonArray arr = doc["destinations"].as<JsonArray>();
+  if (arr.isNull() || arr.size() == 0) {
+    Serial.println("[dest] !! \"destinations\" 배열이 비어 있음 → 내장 목록 사용");
+    return false;
+  }
+  Destination tmp[kMaxDestinations];
+  size_t n = 0;
+  for (JsonObject o : arr) {
+    if (n >= kMaxDestinations) {
+      Serial.printf("[dest] !! 목적지는 최대 %u개, 나머지는 무시\n", (unsigned)kMaxDestinations);
+      break;
+    }
+    int id = o["id"] | -1;
+    const char *key = o["key"] | "";
+    const char *name = o["name"] | "";
+    if (id <= 0 || id > 255 || !*key || strlen(key) > 13 || !*name) {
+      Serial.printf("[dest] !! %u번째 항목: id(1~255)·key(영문 13자 이하)·name 이 필요함 → 내장 목록 사용\n",
+                    (unsigned)n + 1);
+      return false;
+    }
+    for (size_t j = 0; j < n; j++) {
+      if (tmp[j].id == id || strcmp(tmp[j].key, key) == 0) {
+        Serial.printf("[dest] !! id %d 또는 key %s 가 중복 → 내장 목록 사용\n", id, key);
+        return false;
+      }
+    }
+    if (strlen(name) >= sizeof(tmp[n].name)) Serial.printf("[dest] 이름이 길어서 잘림: %s\n", name);
+    Destination &d = tmp[n++];
+    d = {};
+    d.id = static_cast<uint8_t>(id);
+    snprintf(d.key, sizeof(d.key), "%s", key);
+    snprintf(d.name, sizeof(d.name), "%s", name);
+    d.icon = guidy::iconFromKey(o["icon"] | "pin");
+    d.beaconId = static_cast<uint8_t>(o["beacon"] | 0);
+    if (o["lat"].is<double>() && o["lon"].is<double>()) {
+      d.hasCoord = true;
+      d.lat = o["lat"];
+      d.lon = o["lon"];
+    }
+  }
+  memcpy(list, tmp, sizeof(Destination) * n);
+  listCount = n;
+  Serial.printf("[dest] /destinations.json 에서 %u개 읽음\n", (unsigned)n);
+  return true;
+}
+
 // NVS 키는 15자 제한: "c_" + key(최대 13자)
 void coordKey(char *out, size_t cap, const Destination &d) { snprintf(out, cap, "c_%.13s", d.key); }
 
@@ -38,16 +106,19 @@ void coordKey(char *out, size_t cap, const Destination &d) { snprintf(out, cap, 
 void begin() {
   prefs.begin(kNs, false);
   listCount = 0;
-  for (const Default &df : kDefaults) {
-    if (listCount >= kMaxDestinations) break;
-    Destination &d = list[listCount++];
-    d = {};
-    d.id = df.id;
-    snprintf(d.key, sizeof(d.key), "%s", df.key);
-    snprintf(d.name, sizeof(d.name), "%s", df.name);
-    d.icon = df.icon;
-    d.beaconId = df.beaconId;
+  if (!loadJson()) {
+    for (const Default &df : kDefaults) {
+      if (listCount >= kMaxDestinations) break;
+      Destination &d = list[listCount++];
+      d = {};
+      d.id = df.id;
+      snprintf(d.key, sizeof(d.key), "%s", df.key);
+      snprintf(d.name, sizeof(d.name), "%s", df.name);
+      d.icon = df.icon;
+      d.beaconId = df.beaconId;
+    }
   }
+  // 관리자가 현장에서 저장한 좌표(NVS)가 JSON 좌표보다 우선
   for (size_t i = 0; i < listCount; i++) {
     char k[16];
     coordKey(k, sizeof(k), list[i]);

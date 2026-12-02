@@ -62,7 +62,13 @@ GPS 가 없을 때는 북쪽을 가리키는 일반 나침반으로 동작합니
 
 세 보드 모두 **빌드와 PC 단위 테스트(42개)만 통과**한 상태이고, 실물 동작은 아직 확인하지 않았습니다.
 
-## 인수인계 문서와 달라진 점 (중요)
+## 목적지 목록 바꾸기 (JSON)
+
+1. `firmware/heltec/data/destinations.json` 에서 `name`(한글 10자 이하)·`icon`(coaster, flume, viking, drop, ferris, carousel, castle, balloon, pin)·`beacon`(비콘 번호, 없으면 0)을 고침. `id`·`key` 는 바꾸지 말 것 (좌표 저장·통신에 씀), 새 항목은 새 `id`·`key` 로 추가 (최대 8개)
+2. `cd firmware/heltec && pio run -e heltec_v4_dev -t uploadfs` (실사용 빌드면 `-e heltec_v4_prod`) — 펌웨어 재빌드 불필요
+3. 파일이 없거나 형식이 틀리면 내장 기본 목록으로 동작하고 시리얼에 이유를 출력 (`p` 명령으로 현재 목록 확인)
+
+ (중요)
 
 ### 1. BNO085 I2C 핀 변경: GPIO 5/6 → **47/48**
 Heltec V4.3 보드에서 **GPIO5 는 LoRa 프런트엔드(KCT8103L) CTX 제어 핀**입니다 (Meshtastic `variants/esp32s3/heltec_v4/variant.h`).

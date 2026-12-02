@@ -1,0 +1,8 @@
+{
+  "destinations": [
+    { "id": 1, "key": "wildstorm", "name": "와일드스톰",   "icon": "coaster", "beacon": 1 },
+    { "id": 2, "key": "flume",     "name": "후룸라이드",   "icon": "flume",   "beacon": 2 },
+    { "id": 3, "key": "viking",    "name": "슈퍼바이킹",   "icon": "viking",  "beacon": 3 },
+    { "id": 4, "key": "drop",      "name": "자이언트드롭", "icon": "drop",    "beacon": 0 }
+  ]
+}
