@@ -23,7 +23,9 @@ constexpr int PIN_PANEL_RX = 44;
 constexpr int PIN_IMU_SDA = 47;
 constexpr int PIN_IMU_SCL = 48;
 constexpr int PIN_IMU_INT = 4;
-constexpr int PIN_IMU_RST = 6;  // 선택. 배선 안 하면 -1 로
+// RST 를 GPIO6 으로 제어하면 센서가 읽기를 거부하는 상태가 됨 (실물 2026-12-02, 원인 조사 중) → 일단 사용 안 함.
+// RST 선은 빼 두거나 연결돼 있어도 됨 (핀을 건드리지 않음).
+constexpr int PIN_IMU_RST = -1;
 
 // --- GNSS (SH1.25 8핀 커넥터, L76K, 기본 9600bps) ---
 constexpr int PIN_GNSS_TX = 38;      // ESP32 → GNSS

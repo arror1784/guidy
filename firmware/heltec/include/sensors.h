@@ -14,6 +14,7 @@ float magneticHeadingDeg();  // 장착 보정 후, 자북 기준
 uint8_t accuracy();       // 0(미보정) ~ 3(높음)
 void setMountOffset(float deg);
 float mountOffset();
+uint32_t recoveries();     // 자동 복구 횟수 (배선 접촉 불량 진단용)
 }  // namespace imu
 
 // ---------- GNSS (L76K) ----------

@@ -14,7 +14,9 @@
 //   p      : 목적지 목록·좌표 출력
 //   c      : 저장한 목적지 좌표 전부 지우기
 //   s      : 상태 요약 출력
+//   i      : BNO085 I2C 버스(SDA 47 / SCL 48) 스캔
 #include <Arduino.h>
+#include <Wire.h>
 
 #include "config.h"
 #include "debug_oled.h"
@@ -190,8 +192,9 @@ static void printSummary() {
                 dest::at(destIdx).name, peerId, static_cast<unsigned>(peers.count()));
   Serial.printf("[sum] gps fix=%d sats=%u pos=%.7f,%.7f bytes=%lu\n", gnss::hasFix(), gnss::satellites(), lat, lon,
                 gnss::bytesReceived());
-  Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f\n", imu::ok(), imu::accuracy(),
-                imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value());
+  Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f recoveries=%lu\n", imu::ok(),
+                imu::accuracy(), imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value(),
+                static_cast<unsigned long>(imu::recoveries()));
   Serial.printf("[sum] lora=%s fem=%s self=%02X  beacon threshold=%d bat=%u%%\n", loraOk ? "ok" : "FAIL",
                 loralink::femName(), selfId, beacons::threshold(), batteryPercent());
   Serial.printf("[sum] panel frames=%lu crc_err=%lu\n", panelParser.frames(), panelParser.crcErrors());
@@ -228,8 +231,59 @@ static void handleCommand(const String &cmd) {
     Serial.println("[dest] all coordinates cleared");
   } else if (cmd == "s") {
     printSummary();
+  } else if (cmd == "r") {
+    // BNO085 원시 진단: RST 로 리셋한 뒤 SHTP 헤더(4바이트)를 직접 읽어 봄
+    Serial.println("[raw] RST low 10ms -> high, then read SHTP headers from 0x4A/0x4B");
+    if (PIN_IMU_RST >= 0) {
+      pinMode(PIN_IMU_RST, OUTPUT);
+      digitalWrite(PIN_IMU_RST, LOW);
+      delay(10);
+      digitalWrite(PIN_IMU_RST, HIGH);
+    }
+    for (int i = 0; i < 15; i++) {
+      delay(i < 5 ? 20 : 100);
+      for (uint8_t addr : {(uint8_t)0x4A, (uint8_t)0x4B}) {
+        uint8_t n = Wire.requestFrom(addr, (uint8_t)4);
+        if (n == 4) {
+          uint8_t h[4];
+          for (int k = 0; k < 4; k++) h[k] = Wire.read();
+          uint16_t len = (h[0] | (h[1] << 8)) & 0x7FFF;
+          Serial.printf("[raw] t+%4d 0x%02X hdr=%02X %02X %02X %02X len=%u ch=%u\n", i < 5 ? (i + 1) * 20 : 100 + (i - 4) * 100,
+                        addr, h[0], h[1], h[2], h[3], len, h[2]);
+        }
+      }
+    }
+    if (PIN_IMU_RST >= 0) Serial.printf("[raw] RST pin now reads %d (1 이어야 정상)\n", digitalRead(PIN_IMU_RST));
+  } else if (cmd == "i") {
+    Serial.printf("[i2c] scanning SDA=%d SCL=%d ...\n", PIN_IMU_SDA, PIN_IMU_SCL);
+    Serial.printf("[i2c] idle levels: SDA=%d SCL=%d (1 이어야 정상, 0 이면 풀업 없음/단락)\n", digitalRead(PIN_IMU_SDA),
+                  digitalRead(PIN_IMU_SCL));
+    int found = 0;
+    for (uint8_t a = 1; a < 127; a++) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) {
+        Serial.printf("[i2c] device at 0x%02X%s\n", a, (a == 0x4A || a == 0x4B) ? " (BNO085)" : "");
+        found++;
+      }
+    }
+    Serial.printf("[i2c] %d device(s)\n", found);
+    if (found == 0) {  // SDA/SCL 을 바꿔 꽂았는지 확인
+      Wire.end();
+      Wire.begin(PIN_IMU_SCL, PIN_IMU_SDA);
+      int swapped = 0;
+      for (uint8_t a = 1; a < 127; a++) {
+        Wire.beginTransmission(a);
+        if (Wire.endTransmission() == 0) {
+          Serial.printf("[i2c] SWAPPED: device at 0x%02X -> SDA/SCL 선이 바뀌어 있음\n", a);
+          swapped++;
+        }
+      }
+      Wire.end();
+      Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL);
+      if (!swapped) Serial.println("[i2c] 바꿔서도 없음 -> 전원(VIN 3.3V)/GND/납땜/PS0·PS1(I2C 모드) 확인");
+    }
   } else if (cmd.length()) {
-    Serial.println("commands: n b t-60 p c s");
+    Serial.println("commands: n b t-60 p c s i r");
   }
 }
 

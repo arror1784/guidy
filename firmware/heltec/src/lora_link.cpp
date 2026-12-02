@@ -141,6 +141,7 @@ bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &receiv
     if (radio.startTransmit(buf, sizeof(buf)) == RADIOLIB_ERR_NONE) {
       transmitting = true;
       txStartedAt = now;
+      Serial.printf("[lora] tx t=%lu\n", static_cast<unsigned long>(now));
     } else {
       radio.startReceive();
     }

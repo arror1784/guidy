@@ -21,28 +21,72 @@ static bool enableReports() {
   return bno.enableRotationVector(20);  // 50Hz
 }
 
-bool begin() {
+static uint32_t lastRecoverAt = 0;
+static uint32_t recoverCount = 0;
+
+#ifndef GUIDY_IMU_I2C_HZ
+#define GUIDY_IMU_I2C_HZ 400000  // 100kHz 로 낮췄더니 센서 초기화가 계속 실패함 (실물 2026-12-02) → 400kHz
+#endif
+
+// I2C 시작 + 센서 연결
+static bool connect(bool verbose) {
+  Wire.end();
   Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL);
-  Wire.setClock(400000);
+  Wire.setClock(GUIDY_IMU_I2C_HZ);
+  // 하드웨어 리셋은 직접 함. 라이브러리에 RST 핀을 넘기면 리셋 후 10ms 만에 통신을 시도해서
+  // 센서가 부팅을 못 끝낸 상태라 초기화가 항상 실패함 (실물 확인 2026-12-02: RST 를 제대로 연결하자 두 센서 모두 실패)
+  if (PIN_IMU_RST >= 0) {
+    pinMode(PIN_IMU_RST, OUTPUT);
+    digitalWrite(PIN_IMU_RST, LOW);
+    delay(10);
+    digitalWrite(PIN_IMU_RST, HIGH);
+    delay(300);  // BNO085 부팅 대기
+  }
   for (uint8_t addr : {BNO_ADDR_PRIMARY, BNO_ADDR_SECONDARY}) {
     // INT 핀을 라이브러리에 넘기면 읽을 때마다 INT 를 최대 500ms 기다리며 루프를 막음 → -1 로 폴링.
-    // (INT 선은 배선해 둬도 무방, 쓰지 않을 뿐)
-    if (bno.begin(addr, Wire, -1, PIN_IMU_RST)) {
-      Serial.printf("[imu] BNO085 found at 0x%02X\n", addr);
-      started = enableReports();
-      if (!started) Serial.println("[imu] !! rotation vector enable failed");
-      return started;
+    if (bno.begin(addr, Wire, -1, -1)) {
+      if (verbose) Serial.printf("[imu] BNO085 found at 0x%02X\n", addr);
+      bool ok = enableReports();
+      if (!ok) Serial.println("[imu] !! rotation vector enable failed");
+      lastEventAt = millis();
+      return ok;
     }
   }
-  Serial.println("[imu] !! BNO085 not found (SDA=47 SCL=48 INT=4 배선 확인)");
+  if (verbose) Serial.println("[imu] !! BNO085 not found (SDA=47 SCL=48 RST=6 배선·납땜 확인)");
   return false;
 }
 
+bool begin() {
+  started = connect(true);
+  lastRecoverAt = millis();
+  return started;
+}
+
+// 센서가 1초 넘게 조용하면 리셋 후 다시 연결 (처음부터 못 찾았으면 5초마다 다시 찾음)
+static void recoverIfNeeded() {
+  uint32_t now = millis();
+  bool stalled = started && now - lastEventAt > 1000;
+  bool missing = !started;
+  uint32_t gap = missing ? 5000 : 2000;
+  if (!(stalled || missing) || now - lastRecoverAt < gap) return;
+  lastRecoverAt = now;
+  recoverCount++;
+  Serial.printf("[imu] %s t=%lu (last event t=%lu) -> reset & reconnect (#%lu)\n", stalled ? "stalled" : "not found",
+                static_cast<unsigned long>(now), static_cast<unsigned long>(lastEventAt),
+                static_cast<unsigned long>(recoverCount));
+  started = connect(missing ? false : true);
+  if (started) Serial.println("[imu] reconnected");
+}
+
+uint32_t recoveries() { return recoverCount; }
+
 bool poll() {
-  if (!started) return false;
+  recoverIfNeeded();
+  // 멈춘 동안에는 읽지 않음 (실패한 I2C 읽기마다 에러 로그가 쏟아지는 것 방지)
+  if (!started || millis() - lastEventAt > 1000) return false;
   bool fresh = false;
   if (bno.wasReset()) {
-    Serial.println("[imu] sensor reset, re-enabling reports");
+    Serial.printf("[imu] sensor reset t=%lu, re-enabling reports\n", millis());
     enableReports();
   }
   // 한 번에 읽는 이벤트 수를 제한해서 루프가 오래 머물지 않게 함
