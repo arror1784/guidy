@@ -46,4 +46,5 @@ bool begin(uint8_t groupId, uint8_t deviceId);
 // 주기적으로 내 위치를 송신하고 수신 패킷을 처리. 받은 패킷이 있으면 true.
 bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &received, int16_t &rssi);
 const char *femName();
+bool txEnabled();
 }  // namespace loralink

@@ -17,6 +17,7 @@
 #include <Arduino.h>
 
 #include "config.h"
+#include "debug_oled.h"
 #include "destinations.h"
 #include "guidy_nav.h"
 #include "guidy_navigator.h"
@@ -37,6 +38,7 @@ static size_t destIdx = 0;
 static uint8_t peerId = 0;  // 0 = 아직 선택 안 함
 static uint8_t selfId = 0;
 static bool loraOk = false;
+static int16_t lastPeerRssi = 0;
 
 static char noticeText[kMaxName] = "";
 static uint32_t noticeUntil = 0;
@@ -245,6 +247,40 @@ static void pollSerialCommands() {
   }
 }
 
+// ---------------- 개발용 OLED ----------------
+
+static void updateDebugOled(uint32_t now) {
+#if GUIDY_DEBUG_OLED
+  debugoled::Info d{};
+  char target[kMaxName];
+  currentName(target, sizeof(target));
+  const dest::Destination &ds = dest::at(destIdx);
+  d.selfId = selfId;
+  d.mode = mode == MODE_DESTINATION ? "DEST" : "FRND";
+  d.target = target;
+  d.gpsFix = gnss::hasFix();
+  d.sats = gnss::satellites();
+  d.gpsBytes = gnss::bytesReceived();
+  d.imuOk = imu::ok();
+  d.imuAcc = imu::accuracy();
+  d.headingDeg = headingFilter.value();
+  d.loraOk = loraOk;
+  d.loraTx = loralink::txEnabled();
+  d.peers = static_cast<uint8_t>(peers.count());
+  d.lastPeerRssi = lastPeerRssi;
+  d.beaconRssi = (mode == MODE_DESTINATION && ds.beaconId && beacons::hasSignal(ds.beaconId, now))
+                     ? static_cast<int>(beacons::rssi(ds.beaconId))
+                     : 0;
+  d.arrived = mode == MODE_DESTINATION && ds.beaconId && beacons::arrived(ds.beaconId, now);
+  d.panelFrames = panelParser.frames();
+  d.panelErrors = panelParser.crcErrors();
+  d.batteryPct = batteryPercent();
+  debugoled::update(d, now);
+#else
+  (void)now;
+#endif
+}
+
 // ---------------- 부팅 ----------------
 
 static void printBoardInfo() {
@@ -272,6 +308,7 @@ void setup() {
   selfId = static_cast<uint8_t>(ESP.getEfuseMac() >> 40);  // MAC 마지막 바이트
   if (selfId == 0) selfId = 1;
 
+  debugoled::begin();
   dest::begin();
   float off;
   if (dest::loadHeadingOffset(off)) {
@@ -312,6 +349,7 @@ void loop() {
   if (loralink::poll(now, mine, rx, rssi)) {
     bool isNew = peers.find(rx.deviceId) == nullptr;
     peers.upsert(rx, rssi, now);
+    lastPeerRssi = rssi;
     Serial.printf("[lora] rx from %02X seq=%u fix=%d rssi=%d\n", rx.deviceId, rx.seq, rx.flags & PEER_FLAG_GPS_FIX,
                   rssi);
     if (!peerId) peerId = rx.deviceId;
@@ -340,4 +378,6 @@ void loop() {
     if (now >= noticeUntil) noticeUntil = 0;
     sendName();
   }
+
+  updateDebugOled(now);
 }

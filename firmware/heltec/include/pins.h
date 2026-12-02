@@ -35,7 +35,7 @@ constexpr int PIN_GNSS_EN = 34;      // VGNSS 전원, LOW = 켜짐 (Meshtastic �
 constexpr uint32_t GNSS_BAUD = 9600;
 
 // --- 보드 전원/기타 ---
-constexpr int PIN_VEXT = 36;  // Ve 출력·OLED 전원. Meshtastic 은 LOW=켜짐 (데이터시트는 HIGH 라고 적혀 있어 실측 필요)
+constexpr int PIN_VEXT = 36;  // Ve 출력·OLED 전원. LOW = 켜짐 (실물 확인 2026-12-02, 데이터시트의 HIGH 는 틀림)
 constexpr int PIN_LED = 35;
 constexpr int PIN_BUTTON = 0;  // PRG 버튼 (스트래핑 핀, 입력으로만)
 

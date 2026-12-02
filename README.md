@@ -31,7 +31,7 @@ firmware/
 PIO=~/.platformio/penv/bin/pio
 
 cd firmware/tests     && $PIO test -e native          # 공용 코드 단위 테스트
-cd firmware/heltec    && $PIO run -t upload && $PIO device monitor
+cd firmware/heltec    && $PIO run -t upload && $PIO device monitor   # 개발용(OLED 디버그). 실사용: -e heltec_v4_prod
 cd firmware/crowpanel && $PIO run -t upload && $PIO device monitor
 cd firmware/beacon    && $PIO run -e beacon1 -t upload
 ```
@@ -85,8 +85,8 @@ V4 는 SX1262 뒤에 프런트엔드 증폭기가 있어 약 **+11dB** 커집니
 ### 5. UART 체크섬: XOR → CRC-8
 비용은 같고 오류 검출은 훨씬 강합니다. 파서는 부트 로그 속 가짜 `AA 55` 가 진짜 프레임을 삼켜도 다시 훑어서 복구합니다 (테스트 포함).
 
-### 6. Vext(GPIO36) 동작 레벨이 출처마다 다름
-데이터시트는 "HIGH", Meshtastic 은 "LOW=켜짐". 지금 구성은 Ve 출력을 쓰지 않아 영향은 없지만, 쓰게 되면 실측해야 합니다.
+### 6. Vext(GPIO36) 는 LOW = 켜짐 (실물 확인)
+데이터시트는 "HIGH" 라고 적혀 있지만 실물에서 LOW 일 때 OLED 가 켜졌습니다 (Meshtastic 과 같음).
 
 ## 남은 확인 항목
 

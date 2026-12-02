@@ -5,6 +5,11 @@
 #include "pins.h"
 #include "sensors.h"
 
+// 0 이면 송신하지 않음 (안테나 없이 켤 때 증폭기 보호용). 예: PLATFORMIO_BUILD_FLAGS=-DGUIDY_LORA_TX=0
+#ifndef GUIDY_LORA_TX
+#define GUIDY_LORA_TX 1
+#endif
+
 namespace loralink {
 
 namespace {
@@ -77,6 +82,7 @@ bool begin(uint8_t groupId, uint8_t deviceId) {
   }
   started = true;
   scheduleNextTx(millis());
+  if (!GUIDY_LORA_TX) Serial.println("[lora] TX DISABLED (GUIDY_LORA_TX=0), receive only");
   Serial.printf("[lora] %.1fMHz SF%u BW%.0f, FEM=%s, SX1262 %d dBm (+%d dB) = 약 %d dBm, group=0x%02X id=0x%02X\n",
                 LORA_FREQ_MHZ, LORA_SF, LORA_BW_KHZ, fem, sxPower, gainDb, sxPower + gainDb, group, self);
   return true;
@@ -115,7 +121,7 @@ bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &receiv
     radio.startReceive();
   }
 
-  if (!transmitting && static_cast<int32_t>(now - nextTxAt) >= 0) {
+  if (GUIDY_LORA_TX && !transmitting && static_cast<int32_t>(now - nextTxAt) >= 0) {
     guidy::PeerPacket p = mine;
     p.groupId = group;
     p.deviceId = self;
@@ -144,5 +150,6 @@ bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &receiv
 }
 
 const char *femName() { return fem; }
+bool txEnabled() { return GUIDY_LORA_TX; }
 
 }  // namespace loralink
