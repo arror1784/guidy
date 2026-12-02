@@ -21,6 +21,8 @@ static constexpr uint32_t kLongPressMs = 800;
 static uint32_t lastNavAt = 0;
 static bool linkUp = false;
 static int16_t demoAngleDeci = 0;
+static int demoSteps = 0;
+static int demoClicks = 0;  // 데모 화면 가운데에 누적 칸 수 표시 (링 칸 수 측정용)
 static uint8_t lastNavFlags = 0;
 static uint8_t compassAccuracy = 3;
 
@@ -97,8 +99,12 @@ static void pollInput() {
   int8_t step = board::pollEncoder();
   if (step) {
     sendInput(step > 0 ? INPUT_ROTATE_CW : INPUT_ROTATE_CCW);
-    if (!linkUp) {  // 데모: 한 칸에 15°
-      demoAngleDeci = static_cast<int16_t>((demoAngleDeci + step * 150 + 3600) % 3600);
+    Serial.printf("[enc] step %+d net=%ld\n", step, (long)board::encoderNet());
+    if (!linkUp) {  // 데모: 링 한 바퀴 = 화살표 한 바퀴
+      demoSteps = (demoSteps + step + board::kEncoderDetentsPerRev) % board::kEncoderDetentsPerRev;
+      demoAngleDeci = static_cast<int16_t>(demoSteps * 3600 / board::kEncoderDetentsPerRev);
+      demoClicks += step;
+      ui::setDistance(static_cast<uint16_t>(demoClicks < 0 ? -demoClicks : demoClicks));  // 데모: 가운데 숫자 = 누적 칸 수
       ui::setArrow(demoAngleDeci);
     }
   }
@@ -135,8 +141,8 @@ void loop() {
   static uint32_t lastLog = 0;
   if (millis() - lastLog >= 2000) {
     lastLog = millis();
-    Serial.printf("[link] frames=%lu crc_err=%lu len_err=%lu up=%d\n", parser.frames(), parser.crcErrors(),
-                  parser.lenErrors(), linkUp);
+    Serial.printf("[link] frames=%lu crc_err=%lu len_err=%lu up=%d enc_transitions=%lu\n", parser.frames(),
+                  parser.crcErrors(), parser.lenErrors(), linkUp, board::encoderTransitions());
   }
 
   lv_timer_handler();

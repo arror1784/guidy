@@ -16,6 +16,7 @@ constexpr int PIN_I2C_SCL = 39;
 constexpr int PIN_BACKLIGHT = 6;
 constexpr int PIN_ENC_A = 42;
 constexpr int PIN_ENC_B = 4;
+constexpr int kEncoderDetentsPerRev = 28;  // 링 한 바퀴 칸 수 (실측)
 
 // Heltec 연결 UART (보드의 UART 커넥터, ZX-MX 1.25mm 4핀).
 // GPIO43 은 보드 LED 와 같은 선이라 LED 는 쓰지 않음.
@@ -34,6 +35,8 @@ void setBacklight(uint8_t level);  // 0~255
 
 // 엔코더: 마지막 호출 이후 회전한 칸 수 (+ 시계방향). 인터럽트로 세므로 가끔 불러도 됨.
 int8_t pollEncoder();
+uint32_t encoderTransitions();  // 디버그용 누적 전이 수
+int32_t encoderNet();           // 디버그용 부호 있는 누적 전이 수
 // 버튼 원시 상태 (true = 눌림, 50ms 디바운스 적용)
 bool buttonPressed();
 

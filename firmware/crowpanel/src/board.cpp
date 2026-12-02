@@ -11,9 +11,10 @@ static Arduino_DataBus *bus = new Arduino_SWSPI(GFX_NOT_DEFINED /*DC*/, 16 /*CS*
                                                  GFX_NOT_DEFINED /*MISO*/);
 static Arduino_ESP32RGBPanel *rgb = new Arduino_ESP32RGBPanel(
     40 /*DE*/, 7 /*VSYNC*/, 15 /*HSYNC*/, 41 /*PCLK*/,
-    46, 3, 8, 18, 17 /*R0-R4*/,
+    // Elecrow 예제 그대로면 빨강/파랑이 바뀌어 보임 (주황→하늘색, 실물 확인 2026-12-02) → R/B 핀 묶음을 맞바꿈
+    5, 45, 48, 47, 21 /*R0-R4*/,
     14, 13, 12, 11, 10, 9 /*G0-G5*/,
-    5, 45, 48, 47, 21 /*B0-B4*/,
+    46, 3, 8, 18, 17 /*B0-B4*/,
     1, 10, 4, 20 /*hsync pol, fp, pw, bp*/,
     1, 10, 4, 20 /*vsync pol, fp, pw, bp*/,
     0 /*pclk active neg*/, 12000000 /*pclk hz*/,
@@ -89,16 +90,25 @@ void setBacklight(uint8_t level) { ledcWrite(PIN_BACKLIGHT, level); }
 
 // 엔코더는 인터럽트로 읽음. loop 에서 읽으면 화면을 그리는 동안(수십 ms) 전이를 놓쳐 칸이 빠지거나 거꾸로 셈.
 namespace {
-// 쿼드러처 상태 전이표. 유효 전이 4번 = 한 칸 (Elecrow Lesson02 과 같은 방식)
+// 쿼드러처 상태 전이표.
+// 실측 (2026-12-02, 한 바퀴씩 돌려서 측정): 한 바퀴 = 유효 전이 56번 = 28칸 → 한 칸에 전이 2번.
+// 또 A/B 배선 기준으로 시계 방향이 - 로 세어져서 부호를 뒤집음 (kDirection).
+constexpr int kTransitionsPerDetent = 2;
+constexpr int kDirection = -1;
 const int8_t kTrans[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 volatile uint8_t encLast = 0;
 volatile int16_t encCount = 0;  // 전이 단위 누적
+volatile uint32_t encTotal = 0;  // 디버그: 지금까지 전이 수(절댓값)
+volatile int32_t encNet = 0;     // 디버그: 부호 있는 누적 전이 수
 portMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;
 
 void IRAM_ATTR onEncoderEdge() {
   uint8_t s = (digitalRead(PIN_ENC_A) << 1) | digitalRead(PIN_ENC_B);
   portENTER_CRITICAL_ISR(&encMux);
-  encCount += kTrans[(encLast << 2) | s];
+  int8_t d = kTrans[(encLast << 2) | s];
+  encCount += d;
+  encNet += d;
+  if (d) encTotal++;
   encLast = s;
   portEXIT_CRITICAL_ISR(&encMux);
 }
@@ -116,17 +126,20 @@ static void encoderBegin() {
 int8_t pollEncoder() {
   int8_t steps = 0;
   portENTER_CRITICAL(&encMux);
-  while (encCount >= 4) {
-    encCount -= 4;
+  while (encCount >= kTransitionsPerDetent) {
+    encCount -= kTransitionsPerDetent;
     steps++;
   }
-  while (encCount <= -4) {
-    encCount += 4;
+  while (encCount <= -kTransitionsPerDetent) {
+    encCount += kTransitionsPerDetent;
     steps--;
   }
   portEXIT_CRITICAL(&encMux);
-  return steps;
+  return static_cast<int8_t>(steps * kDirection);
 }
+
+uint32_t encoderTransitions() { return encTotal; }
+int32_t encoderNet() { return encNet; }
 
 bool buttonPressed() {
   static uint8_t raw = HIGH, stable = HIGH;
