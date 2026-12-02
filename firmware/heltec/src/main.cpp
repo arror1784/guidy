@@ -15,6 +15,7 @@
 //   c      : 저장한 목적지 좌표 전부 지우기
 //   s      : 상태 요약 출력
 //   i      : BNO085 I2C 버스(SDA 47 / SCL 48) 스캔
+//   h90    : (가상 IMU 빌드) 기기가 보는 방향을 진북 기준 90° 로 지정
 #include <Arduino.h>
 #include <Wire.h>
 
@@ -201,7 +202,23 @@ static void printSummary() {
 }
 
 static void handleCommand(const String &cmd) {
+  if (cmd.startsWith("h") && cmd.length() > 1) {
+    if (!imu::isVirtual()) {
+      Serial.println("[imu] h 명령은 가상 IMU 빌드에서만 동작");
+      return;
+    }
+    // 입력은 진북 기준 → 가상 센서 raw(자북, 장착 보정 전)로 변환
+    float trueDeg = cmd.substring(1).toFloat();
+    imu::setVirtualHeading(static_cast<float>(wrap360(trueDeg - DECLINATION_DEG - imu::mountOffset())));
+    headingFilter.reset();
+    Serial.printf("[imu] virtual heading = %.1f deg (true north)\n", trueDeg);
+    return;
+  }
   if (cmd == "n") {
+    if (imu::isVirtual()) {
+      Serial.println("[imu] 가상 IMU 라 북쪽 보정 불필요 (h0 = 북쪽)");
+      return;
+    }
     if (!imu::ok()) {
       Serial.println("[imu] !! 센서 응답 없음, 보정 취소");
       return;
@@ -283,7 +300,7 @@ static void handleCommand(const String &cmd) {
       if (!swapped) Serial.println("[i2c] 바꿔서도 없음 -> 전원(VIN 3.3V)/GND/납땜/PS0·PS1(I2C 모드) 확인");
     }
   } else if (cmd.length()) {
-    Serial.println("commands: n b t-60 p c s i r");
+    Serial.println("commands: n b t-60 p c s i r h90");
   }
 }
 
@@ -316,6 +333,7 @@ static void updateDebugOled(uint32_t now) {
   d.sats = gnss::satellites();
   d.gpsBytes = gnss::bytesReceived();
   d.imuOk = imu::ok();
+  d.imuVirtual = imu::isVirtual();
   d.imuAcc = imu::accuracy();
   d.headingDeg = headingFilter.value();
   d.loraOk = loraOk;
@@ -365,7 +383,7 @@ void setup() {
   debugoled::begin();
   dest::begin();
   float off;
-  if (dest::loadHeadingOffset(off)) {
+  if (!imu::isVirtual() && dest::loadHeadingOffset(off)) {
     imu::setMountOffset(off);
     Serial.printf("[imu] mount offset loaded: %.1f\n", off);
   }

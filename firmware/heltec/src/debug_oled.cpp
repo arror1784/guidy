@@ -69,7 +69,9 @@ void update(const Info &in, uint32_t now) {
     oled.printf("GPS fix %u sat\n", in.sats);
   else
     oled.printf("GPS no fix %luB\n", static_cast<unsigned long>(in.gpsBytes));
-  if (in.imuOk)
+  if (in.imuVirtual)
+    oled.printf("IMU VIRT %3.0f deg\n", in.headingDeg);
+  else if (in.imuOk)
     oled.printf("IMU %3.0f deg acc%u\n", in.headingDeg, in.imuAcc);
   else
     oled.printf("IMU not found\n");

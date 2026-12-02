@@ -16,6 +16,7 @@ struct Info {
   uint8_t sats;
   uint32_t gpsBytes;
   bool imuOk;
+  bool imuVirtual;
   uint8_t imuAcc;
   float headingDeg;
   bool loraOk;

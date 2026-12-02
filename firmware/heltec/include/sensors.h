@@ -15,6 +15,8 @@ uint8_t accuracy();       // 0(미보정) ~ 3(높음)
 void setMountOffset(float deg);
 float mountOffset();
 uint32_t recoveries();     // 자동 복구 횟수 (배선 접촉 불량 진단용)
+bool isVirtual();          // 가상 IMU 빌드인지
+void setVirtualHeading(float deg);  // 가상 IMU 방향 지정 (실제 센서 빌드에선 무시)
 }  // namespace imu
 
 // ---------- GNSS (L76K) ----------

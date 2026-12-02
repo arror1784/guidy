@@ -46,6 +46,10 @@ cd firmware/beacon    && $PIO run -e beacon1 -t upload
 | CrowPanel | 화살표·거리·이름·모드·상태줄, 안내 문구(NO LINK / SIGNAL LOST / NO GPS / CALIBRATE), 도착 시 초록색. 링 회전·짧게·길게 누름을 Heltec 으로 전송. Heltec 없으면 데모 모드 |
 | 비콘 | `GUIDY-0N` 이름 + 제조사 데이터로 BLE 광고 (env beacon1/2/3) |
 
+**가상 IMU (2026-12-02~):** BNO085 납땜 전까지 개발용 빌드(`heltec_v4_dev`)는 실제 센서 대신 가상 센서를 씀.
+항상 "연결됨·보정 완료" 상태이고 방향은 진북 0°에서 시작, 시리얼 `h90` 처럼 바꿀 수 있음 (OLED 에 `IMU VIRT` 표시).
+센서를 납땜하면 `firmware/heltec/platformio.ini` 의 `-DGUIDY_VIRTUAL_IMU=1` 을 0 으로. 실사용(prod) 빌드에서는 켤 수 없음.
+
 **조작:** 링 = 목적지/일행 바꾸기, 짧게 누름 = 목적지 ↔ 일행 모드, 길게 누름 = 지금 위치를 목적지로 저장.
 GPS 가 없을 때는 북쪽을 가리키는 일반 나침반으로 동작합니다.
 

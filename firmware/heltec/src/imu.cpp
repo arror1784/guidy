@@ -6,7 +6,44 @@
 #include "pins.h"
 #include "sensors.h"
 
+#ifndef GUIDY_VIRTUAL_IMU
+#define GUIDY_VIRTUAL_IMU 0
+#endif
+#if GUIDY_VIRTUAL_IMU && !GUIDY_DEBUG_OLED
+#error "가상 IMU 는 개발용(dev) 빌드에서만 쓸 수 있음"
+#endif
+
 namespace imu {
+
+#if GUIDY_VIRTUAL_IMU
+// ---------- 가상 IMU: 센서가 연결·보정 완료된 것처럼 동작 ----------
+static float virtualHeading = 0;  // 자북 기준이 아니라 "장착 보정 전 raw" 자리에 들어감
+static float offset = 0;
+static uint32_t lastSampleAt = 0;
+
+bool begin() {
+  virtualHeading = static_cast<float>(guidy::wrap360(-DECLINATION_DEG));  // 시작은 진북 0°
+  Serial.println("[imu] VIRTUAL IMU (실제 BNO085 사용 안 함, 'h<각도>' 로 방향 지정)");
+  return true;
+}
+bool poll() {
+  // 실제 센서처럼 50Hz 로 새 샘플을 냄
+  if (millis() - lastSampleAt < 20) return false;
+  lastSampleAt = millis();
+  return true;
+}
+bool ok() { return true; }
+float rawHeadingDeg() { return virtualHeading; }
+float magneticHeadingDeg() { return static_cast<float>(guidy::wrap360(virtualHeading + offset)); }
+uint8_t accuracy() { return 3; }
+void setMountOffset(float deg) { offset = static_cast<float>(guidy::wrap180(deg)); }
+float mountOffset() { return offset; }
+uint32_t recoveries() { return 0; }
+bool isVirtual() { return true; }
+void setVirtualHeading(float deg) { virtualHeading = static_cast<float>(guidy::wrap360(deg)); }
+
+#else
+// ---------- 실제 BNO085 ----------
 
 static BNO08x bno;
 static bool started = false;
@@ -113,5 +150,10 @@ float magneticHeadingDeg() { return static_cast<float>(guidy::wrap360(rawHeading
 uint8_t accuracy() { return ok() ? acc : 0; }
 void setMountOffset(float deg) { offset = static_cast<float>(guidy::wrap180(deg)); }
 float mountOffset() { return offset; }
+
+bool isVirtual() { return false; }
+void setVirtualHeading(float) {}
+
+#endif
 
 }  // namespace imu
