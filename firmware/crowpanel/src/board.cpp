@@ -162,17 +162,12 @@ constexpr int kDirection = -1;
 const int8_t kTrans[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 volatile uint8_t encLast = 0;
 volatile int16_t encCount = 0;  // 전이 단위 누적
-volatile uint32_t encTotal = 0;  // 디버그: 지금까지 전이 수(절댓값)
-volatile int32_t encNet = 0;     // 디버그: 부호 있는 누적 전이 수
 portMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;
 
 void IRAM_ATTR onEncoderEdge() {
   uint8_t s = (digitalRead(PIN_ENC_A) << 1) | digitalRead(PIN_ENC_B);
   portENTER_CRITICAL_ISR(&encMux);
-  int8_t d = kTrans[(encLast << 2) | s];
-  encCount += d;
-  encNet += d;
-  if (d) encTotal++;
+  encCount += kTrans[(encLast << 2) | s];
   encLast = s;
   portEXIT_CRITICAL_ISR(&encMux);
 }
@@ -202,8 +197,6 @@ int8_t pollEncoder() {
   return static_cast<int8_t>(steps * kDirection);
 }
 
-uint32_t encoderTransitions() { return encTotal; }
-int32_t encoderNet() { return encNet; }
 
 bool buttonPressed() {
   static uint8_t raw = HIGH, stable = HIGH;

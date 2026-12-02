@@ -33,8 +33,8 @@ static constexpr uint32_t kVeryLongPressMs = 3000;
 static uint32_t lastFrameAt = 0;
 static NavPayload lastNav = {};
 static ui::Status status = {false, false, 0, 3, false, 255};
-static bool demoMode = false;
-static bool ignoreUntilRelease = false;  // 부팅 때 누르고 있던 버튼  // 시리얼 demo 명령으로 켬 (연결 끊김 표시를 숨김)
+static bool demoMode = false;            // 시리얼 demo 명령으로 켬 (연결 끊김 표시를 숨김)
+static bool ignoreUntilRelease = false;  // 부팅 때 누르고 있던 버튼 (관리자 모드 진입)
 
 // ---------------- 송신 ----------------
 
