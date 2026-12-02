@@ -50,9 +50,6 @@ static uint8_t selfId = 0;
 static bool loraOk = false;
 static int16_t lastPeerRssi = 0;
 
-static char noticeText[kMaxName] = "";
-static uint32_t noticeUntil = 0;
-static uint32_t lastNameAt = 0;
 
 // ---------------- 위치 소스: 실제 GPS / 가상 GPS ----------------
 
@@ -104,14 +101,14 @@ static void simRestart() {
   lastSimUpdate = millis();
 }
 
-static void showNotice(const char *text, uint32_t ms = 2000);
+static void showNotice(const char *text, uint32_t ms);
 
 static void setSimGps(bool on) {
   simGps = on;
   dest::saveSimGps(on);
   if (on) simRestart();
   Serial.printf("[gps] source = %s\n", on ? "SIMULATED" : "real GNSS");
-  showNotice(on ? "GPS: SIMULATED" : "GPS: REAL");
+  showNotice(on ? "가상 GPS 켜짐" : "실제 GPS 켜짐", 0);
 }
 
 static const struct PeerTable::Entry *selectedPeer();
@@ -144,31 +141,57 @@ static void sendMessage(MsgType type, const T &msg) {
 
 static const PeerTable::Entry *selectedPeer() { return peerId ? peers.find(peerId) : nullptr; }
 
-static void currentName(char *out, size_t cap) {
-  if (millis() < noticeUntil) {
-    snprintf(out, cap, "%s", noticeText);
-  } else if (mode == MODE_DESTINATION) {
-    const dest::Destination &d = dest::at(destIdx);
-    snprintf(out, cap, (d.hasCoord || simGps) ? "%s" : "%s (no pos)", d.name);
-  } else if (const PeerTable::Entry *p = selectedPeer()) {
-    snprintf(out, cap, "Friend %02X", p->deviceId);
-  } else {
-    snprintf(out, cap, "Waiting friends");
+// CrowPanel 에 짧은 알림을 한 번 띄움 (MSG_NAME = 알림 문구)
+static void showNotice(const char *text, uint32_t) {
+  NamePayload np{};
+  snprintf(np.name, sizeof(np.name), "%s", text);
+  sendMessage(MSG_NAME, np);
+  Serial.printf("[notice] %s\n", text);
+}
+
+// 목적지 목록 전체 송신 (5초마다 + CrowPanel 이 요청할 때). 재부팅·누락돼도 다음 방송에 복구
+static void sendList() {
+  uint8_t n = static_cast<uint8_t>(dest::count());
+  for (uint8_t i = 0; i < n; i++) {
+    const dest::Destination &d = dest::at(i);
+    ListItemPayload it{};
+    it.index = i;
+    it.count = n;
+    it.id = d.id;
+    it.icon = d.icon;
+    it.beaconId = d.beaconId;
+    snprintf(it.name, sizeof(it.name), "%s", d.name);
+    sendMessage(MSG_LIST_ITEM, it);
   }
 }
 
-static void sendName() {
-  NamePayload np{};
-  np.id = mode == MODE_DESTINATION ? dest::at(destIdx).id : peerId;
-  currentName(np.name, sizeof(np.name));
-  sendMessage(MSG_NAME, np);
-  lastNameAt = millis();  // loop 의 now 보다 클 수 있으므로 비교는 부호 있는 차이로
-}
-
-static void showNotice(const char *text, uint32_t ms) {
-  snprintf(noticeText, sizeof(noticeText), "%s", text);
-  noticeUntil = millis() + ms;
-  sendName();
+// 일행 목록 (친구 찾기 화면용, 1초마다)
+static void sendPeers(uint32_t now) {
+  PeersPayload pp{};
+  double myLat = 0, myLon = 0;
+  bool fix = posFix();
+  if (fix) posGet(myLat, myLon);
+  for (size_t i = 0; i < peers.count() && pp.count < kMaxPeers; i++) {
+    const PeerTable::Entry &e = peers.at(i);
+    PeerEntry &pe = pp.peers[pp.count++];
+    pe.deviceId = e.deviceId;
+    pe.ageS = peers.ageS(e, now);
+    pe.distanceM = 0xFFFF;
+    if (fix && (e.flags & PEER_FLAG_GPS_FIX)) {
+      NavInput in{};
+      in.hasFix = true;
+      in.myLat = myLat;
+      in.myLon = myLon;
+      in.hasTarget = true;
+      in.targetLat = e.latE7 / 1e7;
+      in.targetLon = e.lonE7 / 1e7;
+      in.headingDeg = headingFilter.value();
+      NavPayload np = computeNav(in);
+      pe.relAngleDeci = np.relAngleDeci;
+      pe.distanceM = np.distanceM;
+    }
+  }
+  sendMessage(MSG_PEERS, pp);
 }
 
 static uint8_t batteryPercent() {
@@ -219,67 +242,60 @@ static void sendNav(uint32_t now) {
   sendMessage(MSG_NAV, computeNav(in));
 }
 
-// ---------------- 입력 처리 ----------------
+// ---------------- CrowPanel 요청 처리 ----------------
 
-static void selectNextPeer(int dir) {
-  size_t n = peers.count();
-  if (n == 0) {
-    peerId = 0;
-    return;
-  }
-  size_t cur = 0;
-  for (size_t i = 0; i < n; i++)
-    if (peers.at(i).deviceId == peerId) cur = i;
-  size_t next = peerId ? (cur + n + dir) % n : 0;
-  peerId = peers.at(next).deviceId;
-}
-
-static void saveHere() {
+static void saveHere(size_t idx) {
   if (simGps) {
-    showNotice("SIM: not saved");  // 가상 위치를 실제 목적지 좌표로 저장하지 않음
+    showNotice("가상 GPS라 저장 안 함", 0);  // 가상 위치를 실제 목적지 좌표로 저장하지 않음
     return;
   }
   if (!gnss::hasFix()) {
-    showNotice("No GPS fix");
+    showNotice("GPS 없음 · 저장 못 함", 0);
     return;
   }
   double lat, lon;
   gnss::position(lat, lon);
-  if (dest::saveCoord(destIdx, lat, lon)) {
-    Serial.printf("[dest] saved %s = %.7f, %.7f\n", dest::at(destIdx).name, lat, lon);
-    showNotice("Saved here!");
+  if (dest::saveCoord(idx, lat, lon)) {
+    Serial.printf("[dest] saved %s = %.7f, %.7f\n", dest::at(idx).key, lat, lon);
+    showNotice("여기 저장됨!", 0);
   } else {
-    showNotice("Save failed");
+    showNotice("저장 실패", 0);
   }
 }
 
 static void handlePanelFrame() {
-  if (panelParser.type() != MSG_INPUT) return;
-  InputPayload in{};
-  if (!panelParser.payloadAs(in)) return;
-  switch (in.event) {
-    case INPUT_ROTATE_CW:
-    case INPUT_ROTATE_CCW: {
-      int dir = in.event == INPUT_ROTATE_CW ? 1 : -1;
-      if (mode == MODE_DESTINATION) {
-        destIdx = (destIdx + dest::count() + dir) % dest::count();
-      } else {
-        selectNextPeer(dir);
+  switch (panelParser.type()) {
+    case MSG_SELECT: {
+      SelectPayload sel{};
+      if (!panelParser.payloadAs(sel)) return;
+      if (sel.mode == MODE_DESTINATION) {
+        int idx = dest::indexOfId(sel.targetId);
+        if (idx < 0) return;
+        mode = MODE_DESTINATION;
+        destIdx = static_cast<size_t>(idx);
+        if (simGps) simRestart();  // 가상 GPS 는 새 목적지에서 40m 떨어진 곳부터 다시 걸음
+      } else if (sel.mode == MODE_PARTY) {
+        mode = MODE_PARTY;
+        peerId = sel.targetId;
       }
-      noticeUntil = 0;
-      sendName();
+      Serial.printf("[panel] select mode=%u id=%u\n", sel.mode, sel.targetId);
       break;
     }
-    case INPUT_SHORT_PRESS:
-      mode = mode == MODE_DESTINATION ? MODE_PARTY : MODE_DESTINATION;
-      if (mode == MODE_PARTY && !peerId) selectNextPeer(1);
-      showNotice(mode == MODE_DESTINATION ? "Destination mode" : "Friend mode", 1200);
+    case MSG_LIST_REQ:
+      sendList();
       break;
-    case INPUT_LONG_PRESS:
-      if (mode == MODE_DESTINATION) saveHere();
+    case MSG_ADMIN: {
+      AdminPayload ad{};
+      if (!panelParser.payloadAs(ad)) return;
+      if (ad.action == ADMIN_TOGGLE_SIM) {
+        setSimGps(!simGps);
+      } else if (ad.action == ADMIN_SAVE_HERE) {
+        int idx = dest::indexOfId(ad.targetId);
+        if (idx >= 0) saveHere(static_cast<size_t>(idx));
+      }
       break;
-    case INPUT_VERY_LONG_PRESS:
-      setSimGps(!simGps);
+    }
+    default:
       break;
   }
 }
@@ -477,8 +493,12 @@ static void pollSerialCommands() {
 static void updateDebugOled(uint32_t now) {
 #if GUIDY_DEBUG_OLED
   debugoled::Info d{};
-  char target[kMaxName];
-  currentName(target, sizeof(target));
+  // OLED 기본 글꼴은 영문만 되므로 한글 이름 대신 영문 key 표시
+  char target[24];
+  if (mode == MODE_DESTINATION)
+    snprintf(target, sizeof(target), "%s", dest::at(destIdx).key);
+  else
+    snprintf(target, sizeof(target), "friend %02X", peerId);
   const dest::Destination &ds = dest::at(destIdx);
   d.selfId = selfId;
   d.mode = mode == MODE_DESTINATION ? "DEST" : "FRND";
@@ -558,7 +578,7 @@ void setup() {
   beacons::begin();
   beacons::setThreshold(thr);
   loraOk = loralink::begin(GUIDY_GROUP_ID, selfId);
-  sendName();
+  sendList();
 }
 
 void loop() {
@@ -586,13 +606,10 @@ void loop() {
   PeerPacket rx;
   int16_t rssi;
   if (loralink::poll(now, mine, rx, rssi)) {
-    bool isNew = peers.find(rx.deviceId) == nullptr;
     peers.upsert(rx, rssi, now);
     lastPeerRssi = rssi;
     Serial.printf("[lora] rx from %02X seq=%u fix=%d rssi=%d\n", rx.deviceId, rx.seq, rx.flags & PEER_FLAG_GPS_FIX,
                   rssi);
-    if (!peerId) peerId = rx.deviceId;
-    if (isNew && mode == MODE_PARTY) sendName();
   }
 
   // CrowPanel 입력
@@ -612,10 +629,14 @@ void loop() {
     sendStatus();
     digitalWrite(PIN_LED, !digitalRead(PIN_LED));
   }
-  if (static_cast<int32_t>(now - lastNameAt) >= static_cast<int32_t>(NAME_PERIOD_MS) ||
-      (noticeUntil && now >= noticeUntil)) {
-    if (now >= noticeUntil) noticeUntil = 0;
-    sendName();
+  static uint32_t lastList = 0, lastPeers = 0;
+  if (now - lastList >= LIST_PERIOD_MS) {
+    lastList = now;
+    sendList();
+  }
+  if (now - lastPeers >= PEERS_PERIOD_MS) {
+    lastPeers = now;
+    sendPeers(now);
   }
 
   updateDebugOled(now);

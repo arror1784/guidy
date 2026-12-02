@@ -53,4 +53,5 @@ constexpr double SIM_DEFAULT_LON = 127.384548;
 // --- CrowPanel 갱신 주기 ---
 constexpr uint32_t NAV_PERIOD_MS = 66;  // 약 15Hz
 constexpr uint32_t STATUS_PERIOD_MS = 500;  // 비콘 RSSI 디버그 표시 갱신 주기이기도 함
-constexpr uint32_t NAME_PERIOD_MS = 3000;
+constexpr uint32_t LIST_PERIOD_MS = 5000;   // 목적지 목록 재방송 (CrowPanel 재동기화)
+constexpr uint32_t PEERS_PERIOD_MS = 1000;  // 일행 목록

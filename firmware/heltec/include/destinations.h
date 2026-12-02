@@ -1,23 +1,32 @@
 #pragma once
-// 목적지 목록. 좌표는 현장에서 "그 자리에 서서 버튼 길게 누르기"로 저장 (NVS 에 남음).
-// 미리 알고 있는 좌표가 있으면 destinations.cpp 의 기본값에 넣어도 됨.
+// 목적지 목록 (CrowPanel 선택 화면에 보이는 놀이기구)
+// - id      : 통신에 쓰는 고정 숫자 (MSG_LIST_ITEM / MSG_SELECT / NAV targetId). 바꾸지 말 것
+// - key     : 저장 좌표(NVS) 이름. 목록 순서를 바꿔도 좌표가 따라감 (영문 13자 이하)
+// - 좌표는 관리자 모드에서 "그 자리에 서서 버튼 길게" 로 저장
 #include <stddef.h>
 #include <stdint.h>
 
+#include "guidy_protocol.h"
+
 namespace dest {
+
+constexpr size_t kMaxDestinations = guidy::kMaxListItems;
 
 struct Destination {
   uint8_t id;
-  const char *name;  // CrowPanel 폰트가 영문만 지원하므로 영문으로
-  uint8_t beaconId;  // 0 = 비콘 없음
+  char key[16];
+  char name[guidy::kMaxName];  // UTF-8 한글
+  uint8_t icon;                // guidy::Icon
+  uint8_t beaconId;            // 0 = 비콘 없음
   bool hasCoord;
   double lat;
   double lon;
 };
 
-void begin();  // NVS 에서 저장된 좌표 불러오기
+void begin();  // 목록 준비 + NVS 에서 저장된 좌표 불러오기
 size_t count();
 Destination &at(size_t i);
+int indexOfId(uint8_t id);  // 없으면 -1
 bool saveCoord(size_t i, double lat, double lon);
 void clearCoords();
 void print();
