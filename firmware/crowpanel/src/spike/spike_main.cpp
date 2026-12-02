@@ -56,9 +56,9 @@ void setup() {
   label(&font_ko_24, kCream, "와일드스톰 · 후룸라이드 · 슈퍼바이킹", 120);
   label(&font_ko_48, kYellow, "123 m", 170);
 
-  // 화살표: 24x24 → x6 = 144x144, 불투명(남색 배경)
+  // 화살표: 48x48 → x3 = 144x144, 불투명(남색 배경)
   pixelart::create(arrowImg, 144, 144, false);
-  pixelart::draw(arrowImg, arrow_frames[0], ARROW_GRID, 6, pixelart::toRgb565(kNavy));
+  pixelart::draw(arrowImg, arrow_frames[0], ARROW_GRID, 144 / ARROW_GRID, pixelart::toRgb565(kNavy));
   arrowObj = lv_image_create(scr);
   lv_image_set_src(arrowObj, &arrowImg.dsc);
   lv_obj_align(arrowObj, LV_ALIGN_CENTER, 0, -20);
@@ -85,7 +85,7 @@ void loop() {
     int before = arrowFrame.current();
     int f = arrowFrame.update(angleDeci);
     if (f != before) {
-      pixelart::draw(arrowImg, arrow_frames[f], ARROW_GRID, 6, pixelart::toRgb565(kNavy));
+      pixelart::draw(arrowImg, arrow_frames[f], ARROW_GRID, 144 / ARROW_GRID, pixelart::toRgb565(kNavy));
       lv_image_cache_drop(&arrowImg.dsc);
       lv_obj_invalidate(arrowObj);
     }

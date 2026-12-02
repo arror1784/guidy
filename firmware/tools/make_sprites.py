@@ -32,19 +32,19 @@ PALETTE = [
 CHAR_TO_INDEX = {c: i for i, (c, _) in enumerate(PALETTE)}
 
 ARROW_FRAMES = 32
-ARROW_GRID = 24
+ARROW_GRID = 48  # 화면에서 x3 = 144px (24x6 은 픽셀이 커서 회전 시 우글우글해 보였음)
 
 
 def arrow_polygon():
-    """위쪽(0°)을 가리키는 화살표, 격자 중심 기준 좌표 (단위: 격자 칸)"""
+    """위쪽(0°)을 가리키는 화살표, 격자 중심 기준 좌표 (단위: 격자 칸, 48칸 기준)"""
     return [
-        (0.0, -10.5),   # 끝
-        (8.0, -1.5),
-        (3.2, -1.5),
-        (3.2, 9.5),
-        (-3.2, 9.5),
-        (-3.2, -1.5),
-        (-8.0, -1.5),
+        (0.0, -21.0),   # 끝
+        (16.0, -3.0),
+        (6.5, -3.0),
+        (6.5, 19.0),
+        (-6.5, 19.0),
+        (-6.5, -3.0),
+        (-16.0, -3.0),
     ]
 
 
@@ -69,22 +69,25 @@ def arrow_frame(angle_deg):
     fill = [[False] * g for _ in range(g)]
     for py in range(g):
         for px in range(g):
-            # 칸 중심을 4점 표본 → 절반 이상 걸치면 칠함
+            # 칸마다 4x4 표본 → 절반 이상 걸치면 칠함
             hits = 0
-            for ox, oy in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)):
-                if inside(poly, px + ox - g / 2, py + oy - g / 2):
-                    hits += 1
-            fill[py][px] = hits >= 2
+            for sy in range(4):
+                for sx in range(4):
+                    if inside(poly, px + (sx + 0.5) / 4 - g / 2, py + (sy + 0.5) / 4 - g / 2):
+                        hits += 1
+            fill[py][px] = hits >= 8
+    # 남색 바탕에서 잘 보이도록: 빨강 몸통 + 바깥쪽 크림색 테두리(1칸, 8방향)
     out = [[0] * g for _ in range(g)]
     for py in range(g):
         for px in range(g):
-            if not fill[py][px]:
-                continue
-            edge = any(
-                not (0 <= px + dx < g and 0 <= py + dy < g and fill[py + dy][px + dx])
-                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-            )
-            out[py][px] = CHAR_TO_INDEX["r"] if edge else CHAR_TO_INDEX["R"]
+            if fill[py][px]:
+                out[py][px] = CHAR_TO_INDEX["R"]
+            elif any(
+                0 <= px + dx < g and 0 <= py + dy < g and fill[py + dy][px + dx]
+                for dx in (-1, 0, 1)
+                for dy in (-1, 0, 1)
+            ):
+                out[py][px] = CHAR_TO_INDEX["C"]
     return out
 
 

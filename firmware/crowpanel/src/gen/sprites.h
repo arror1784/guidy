@@ -4,7 +4,7 @@
 
 #define SPRITE_PALETTE_SIZE 11
 #define ARROW_FRAMES 32
-#define ARROW_GRID 24
+#define ARROW_GRID 48
 #define ICON_GRID 16
 #define ICON_SPRITES 10
 
