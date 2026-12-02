@@ -91,12 +91,9 @@ class ScreenFlow {
       }
       return ACT_NONE;
     }
-    bool arrived = nav.flags & NAV_FLAG_ARRIVED;
-    if (!arrived) {
-      seenNotArrived_ = true;
-      return ACT_NONE;
-    }
-    if (seenNotArrived_ && selectedMode_ == MODE_DESTINATION) return setScreen(SCREEN_ARRIVED);
+    // 대상 id 가 일치하는 프레임의 도착 신호만 인정 (이전 목적지의 늦은 신호는 위에서 걸러짐).
+    // 이미 비콘 옆에서 안내를 시작해도 바로 도착으로 바뀌어야 하므로 '미도착→도착' 전환은 요구하지 않음
+    if ((nav.flags & NAV_FLAG_ARRIVED) && selectedMode_ == MODE_DESTINATION) return setScreen(SCREEN_ARRIVED);
     return ACT_NONE;
   }
 
@@ -193,7 +190,6 @@ class ScreenFlow {
   uint8_t startGuide(uint8_t mode, uint8_t id, uint32_t now) {
     selectedMode_ = mode;
     selectedId_ = id;
-    seenNotArrived_ = false;
     lastSelectSent_ = now;
     return setScreen(SCREEN_GUIDE) | ACT_SEND_SELECT;
   }
@@ -242,7 +238,6 @@ class ScreenFlow {
 
   uint8_t selectedMode_ = MODE_IDLE;
   uint8_t selectedId_ = 0;
-  bool seenNotArrived_ = false;
   uint8_t adminTargetId_ = 0;
 };
 

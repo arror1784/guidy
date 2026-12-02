@@ -120,47 +120,54 @@ void test_guide_short_press_returns_to_select() {
 
 // ---------- 도착 판정 ----------
 
-void test_arrival_requires_matching_target_and_transition() {
+void test_arrival_requires_matching_target() {
   ScreenFlow f = guidingFirst();
-  f.onNav(nav(MODE_DESTINATION, 10, true), 300);  // 미도착을 본 적 없음 → 무시
+  f.onNav(nav(MODE_DESTINATION, 11, true), 300);  // 다른 목적지의 도착 → 무시
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
   f.onNav(nav(MODE_DESTINATION, 10, false), 310);
+  TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
   uint8_t a = f.onNav(nav(MODE_DESTINATION, 10, true), 320);
   TEST_ASSERT_EQUAL(SCREEN_ARRIVED, f.screen());
   TEST_ASSERT_TRUE(a & ACT_SCREEN_CHANGED);
 }
 
+void test_already_at_beacon_arrives_immediately() {
+  // 비콘 옆에서 안내를 시작하면 첫 프레임부터 도착 (실물에서 발견한 문제)
+  ScreenFlow f = guidingFirst();
+  f.onNav(nav(MODE_DESTINATION, 10, true), 300);
+  TEST_ASSERT_EQUAL(SCREEN_ARRIVED, f.screen());
+}
+
 void test_stale_arrival_of_previous_target_is_ignored() {
   ScreenFlow f = guidingFirst();
-  f.onNav(nav(MODE_DESTINATION, 10, false), 300);
   f.onNav(nav(MODE_DESTINATION, 10, true), 310);  // 와일드스톰 도착
   f.onInput(INPUT_SHORT_PRESS, 400);              // 선택 화면 (커서 = 다음 항목)
   TEST_ASSERT_EQUAL(1, f.cursor());
   f.onInput(INPUT_SHORT_PRESS, 410);  // 후룸라이드 확정
   TEST_ASSERT_EQUAL(11, f.selectedId());
-  // 이미 보내진 이전 목적지의 '도착' 프레임이 늦게 도착
+  // 이미 보내진 이전 목적지의 '도착' 프레임이 늦게 도착 → 무시
   f.onNav(nav(MODE_DESTINATION, 10, true), 420);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
-  // 새 대상의 첫 프레임이 '도착' 이어도 미도착을 본 적 없으므로 무시
-  f.onNav(nav(MODE_DESTINATION, 11, true), 430);
+  f.onNav(nav(MODE_DESTINATION, 11, false), 430);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
 }
 
-void test_reselecting_same_target_needs_fresh_transition() {
-  ScreenFlow f = guidingFirst();
-  f.onNav(nav(MODE_DESTINATION, 10, false), 300);
-  f.onNav(nav(MODE_DESTINATION, 10, true), 310);
-  f.onInput(INPUT_SHORT_PRESS, 400);
-  f.onInput(INPUT_ROTATE_CCW, 405);  // 다시 와일드스톰으로
-  f.onInput(INPUT_SHORT_PRESS, 410);
-  TEST_ASSERT_EQUAL(10, f.selectedId());
-  f.onNav(nav(MODE_DESTINATION, 10, true), 420);  // 아직 비콘 옆이라 계속 도착 신호
+void test_party_mode_never_shows_arrived() {
+  ScreenFlow f = readyAtSelect();
+  PeersPayload p{};
+  p.count = 1;
+  p.peers[0].deviceId = 0x31;
+  f.onPeers(p, 150);
+  f.onInput(INPUT_ROTATE_CCW, 200);
+  f.onInput(INPUT_SHORT_PRESS, 210);
+  f.onInput(INPUT_SHORT_PRESS, 220);  // 친구 31
+  TEST_ASSERT_EQUAL(MODE_PARTY, f.selectedMode());
+  f.onNav(nav(MODE_PARTY, 0x31, true), 230);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
 }
 
 void test_arrived_press_goes_to_select_with_next_item() {
   ScreenFlow f = guidingFirst();
-  f.onNav(nav(MODE_DESTINATION, 10, false), 300);
   f.onNav(nav(MODE_DESTINATION, 10, true), 310);
   f.onInput(INPUT_TAP, 400);
   TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
@@ -301,9 +308,10 @@ int main(int, char **) {
   RUN_TEST(test_ring_cycles_items_including_friends);
   RUN_TEST(test_confirm_sends_select_and_enters_guide);
   RUN_TEST(test_guide_short_press_returns_to_select);
-  RUN_TEST(test_arrival_requires_matching_target_and_transition);
+  RUN_TEST(test_arrival_requires_matching_target);
+  RUN_TEST(test_already_at_beacon_arrives_immediately);
   RUN_TEST(test_stale_arrival_of_previous_target_is_ignored);
-  RUN_TEST(test_reselecting_same_target_needs_fresh_transition);
+  RUN_TEST(test_party_mode_never_shows_arrived);
   RUN_TEST(test_arrived_press_goes_to_select_with_next_item);
   RUN_TEST(test_target_mismatch_resends_select_throttled);
   RUN_TEST(test_list_rebroadcast_with_new_names_updates_items);
