@@ -16,13 +16,18 @@ firmware/
     guidy_navigator.h 센서 값 → NAV 메시지
     guidy_peer_table.h 일행 목록
     guidy_gps_avg.h   GPS 평균
-  heltec/           Heltec WiFi LoRa 32 V4 (두뇌)
-  crowpanel/        CrowPanel 2.1 (화면, LVGL 9)
+    guidy_gps_sim.h   가상 GPS (실내 시연)
+    guidy_flow.h      CrowPanel 화면 흐름 (시작→선택→안내→도착, 친구 목록, 재부팅 복원)
+    guidy_arrow.h     화살표 32방향 번호 + 히스테리시스
+    guidy_icons.h     놀이기구 아이콘 키
+  heltec/           Heltec WiFi LoRa 32 V4 (두뇌), data/destinations.json = 목적지 목록
+  crowpanel/        CrowPanel 2.1 (화면, LVGL 9), src/gen/ = 생성된 폰트·픽셀 그림
   beacon/           XIAO ESP32C3 비콘 (env: beacon1/2/3)
-  tests/            PC 에서 도는 단위 테스트 (42개)
+  tests/            PC 에서 도는 단위 테스트 (76개)
+  tools/            make_fonts.py (갈무리11 한글 폰트), make_sprites.py (화살표·아이콘), fonts/ (OFL)
 ```
 
-> **되돌리기:** 새 화면(v3) 작업이 발표 전까지 안 끝나면 `git checkout v2-demo-safe` 후 세 보드를 다시 업로드하면 지금까지 확인된 동작으로 돌아감.
+> **되돌리기:** 새 화면 작업 이전 상태는 `v2-demo-safe` 태그. 문제가 생기면 `git checkout v2-demo-safe` 후 세 보드를 다시 업로드.
 
 ## 개발 환경
 
@@ -34,33 +39,44 @@ PIO=~/.platformio/penv/bin/pio
 
 cd firmware/tests     && $PIO test -e native          # 공용 코드 단위 테스트
 cd firmware/heltec    && $PIO run -t upload && $PIO device monitor   # 개발용(OLED 디버그). 실사용: -e heltec_v4_prod
-cd firmware/crowpanel && $PIO run -t upload && $PIO device monitor
+cd firmware/heltec    && $PIO run -t uploadfs                        # 목적지 목록(JSON) 올리기
+cd firmware/crowpanel && $PIO run -e crowpanel21 -t upload && $PIO device monitor
 cd firmware/beacon    && $PIO run -e beacon1 -t upload
+
+python3 firmware/tools/make_fonts.py     # 고정 큰 문구(make_fonts.py 의 FIXED_PHRASES)를 바꿨을 때만 (Node 필요)
+python3 firmware/tools/make_sprites.py   # 화살표·아이콘 그림을 고쳤을 때만
 ```
 
-## 현재 상태: 전 기능 코드 작성 완료, 실물 미검증
+> **업로드 순서:** 통신 형식(`PROTOCOL_VERSION`, 지금 v4)이 바뀌면 Heltec 과 CrowPanel 을 **둘 다** 다시 올릴 것.
+> 한쪽만 올리면 CrowPanel 위쪽에 빨간 "버전이 달라요" 가 뜸.
 
-실물 확인 순서는 [`docs/실물_확인_체크리스트.md`](docs/실물_확인_체크리스트.md) 를 따라가면 됩니다.
+## 현재 상태 (2026-12-03, 실물 확인 완료 항목 위주)
 
-| 보드 | 기능 |
-|---|---|
-| Heltec | BNO085 방향(자편각·장착 보정), GNSS 위치(정지 시 평균), BLE 비콘 도착 판정(RSSI 필터+2초 유지+히스테리시스), LoRa 일행 위치 송수신(5초+무작위 지연, 송신 전 채널 감지(LBT), FEM 자동 판별·출력 제한), 목적지 좌표를 현장에서 버튼으로 저장(NVS), USB 시리얼 명령(`n` 북쪽 보정, `b` RSSI 로그, `t-60` 기준값, `ta` 현재 비콘 위치를 도착 경계로 자동 설정, `p`/`c` 좌표, `s` 상태) |
-| CrowPanel | 화살표·거리·이름·모드·상태줄, 안내 문구(NO LINK / SIGNAL LOST / NO GPS / CALIBRATE), 도착 시 초록색. 링 회전·짧게·길게 누름을 Heltec 으로 전송. Heltec 없으면 데모 모드 |
-| 비콘 | `GUIDY-0N` 이름 + 제조사 데이터로 BLE 광고 (env beacon1/2/3) |
+실물 확인 기록은 [`docs/실물_확인_체크리스트.md`](docs/실물_확인_체크리스트.md).
 
-**가상 IMU (2026-12-02~):** BNO085 납땜 전까지 개발용 빌드(`heltec_v4_dev`)는 실제 센서 대신 가상 센서를 씀.
-항상 "연결됨·보정 완료" 상태이고 방향은 진북 0°에서 시작, 시리얼 `h90` 처럼 바꿀 수 있음 (OLED 에 `IMU VIRT` 표시).
-센서를 납땜하면 `firmware/heltec/platformio.ini` 의 `-DGUIDY_VIRTUAL_IMU=1` 을 0 으로. 실사용(prod) 빌드에서는 켤 수 없음.
+### 화면 (CrowPanel, 컨셉: `docs/나침반.pdf`)
+| 화면 | 내용 | 조작 |
+|---|---|---|
+| 시작 | Guidy 로고, "현재 위치 찾는 중" | 목록을 받으면(최대 3초) 자동으로 선택 화면. Heltec 이 안내 중이었으면 그 안내로 바로 복원 |
+| 선택 "어디로 갈까?" | 놀이기구 아이콘·이름·`< >`·페이지 점, 마지막 항목 "친구 찾기" | 링 = 넘기기, 짧게/탭 = 확정 |
+| 친구 찾기 | LoRa 로 받은 일행 목록 + "뒤로" | 링 = 넘기기, 짧게/탭 = 확정 |
+| 안내 | 가운데 큰 빨간 픽셀 화살표(32방향), 링 위 노란 마커, 남은 거리 | 짧게/탭 = 선택 화면 |
+| 도착 "도착 완료!!" | 초록 배경, 반짝이, "다음 목적지는? ▶" | 짧게/탭 = 다음 목적지에 커서 |
 
-**가상 GPS (실내 시연·개발용):** 버튼 **3초** 누르기(또는 시리얼 `vg`)로 실제 GPS ↔ 가상 GPS 전환, 설정은 저장됨.
-가상 GPS 는 선택한 목적지에서 40m 떨어진 곳에서 시작해 초속 1.2m 로 다가가다 3m 앞에서 멈춤 → 도착은 실제 비콘으로 판정.
-좌표를 저장 안 한 목적지는 가상 좌표를 자동으로 씀. 화면 상태줄에 `GPS SIM` 표시. `vr` = 출발점으로 되돌리기.
-dev·prod 빌드 모두 사용 가능 (실내 발표용).
+- 위쪽 상태 표시는 가장 중요한 한 가지만: 버전이 달라요 > 연결 끊김 > 관리자 > 가상 GPS > GPS 찾는 중 > 8자로 돌려 주세요
+- **관리자 모드:** 버튼을 누른 채 CrowPanel 전원을 켬 → 위쪽에 "관리자". 길게(0.8~3초) = 지금 위치를 커서/안내 중 목적지 좌표로 저장, 3초 이상 = 실제/가상 GPS 전환. 방문객 모드에서는 길게 = 짧게
+- 재부팅 복원: CrowPanel 을 리셋하면 Heltec 에서 현재 안내 상태를 받아 이어서 안내. Heltec 을 리셋하면 CrowPanel 이 선택을 다시 보내서 복구
+- 한글: 갈무리11(OFL) 24px 는 KS X 1001 2,350자 전체 → 목적지 이름은 자유롭게 바꿔도 됨
 
-**조작:** 링 = 목적지/일행 바꾸기, 짧게 누름 = 목적지 ↔ 일행 모드, 길게(0.8~3초) 누름 = 지금 위치를 목적지로 저장, 3초 이상 = 실제/가상 GPS 전환.
-GPS 가 없을 때는 북쪽을 가리키는 일반 나침반으로 동작합니다.
+### Heltec
+GNSS(정지 시 평균), 비콘 도착 판정(RSSI 필터 + 1초 유지 + 히스테리시스, 기준값 NVS 저장), LoRa 일행(5초 + 무작위 지연, 채널 감지, FEM 자동 판별·출력 제한),
+목적지 목록 JSON, USB 시리얼 명령(`s` 상태, `p` 목록, `b` RSSI 로그, `ta`/`t-60` 도착 기준, `vg`/`vr` 가상 GPS, `g` NMEA, `h90` 가상 방향, `n` 북쪽 보정, `i`/`r` IMU 진단)
 
-세 보드 모두 **빌드와 PC 단위 테스트(42개)만 통과**한 상태이고, 실물 동작은 아직 확인하지 않았습니다.
+**가상 IMU:** BNO085 납땜 전까지 개발용 빌드(`heltec_v4_dev`)는 가상 센서(`-DGUIDY_VIRTUAL_IMU=1`, 진북 0° 시작, `h90` 으로 변경).
+센서를 납땜하면 0 으로. 실사용(prod) 빌드에서는 켤 수 없음.
+
+**가상 GPS (실내 시연):** 관리자 3초 누르기 또는 시리얼 `vg`. 선택한 목적지에서 40m 떨어진 곳에서 출발해 초속 1.2m 로 다가가다 3m 앞에서 멈춤
+→ 도착은 실제 비콘으로 판정. 설정은 저장됨. dev·prod 빌드 모두 사용 가능.
 
 ## 목적지 목록 바꾸기 (JSON)
 
