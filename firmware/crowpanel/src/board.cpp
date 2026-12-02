@@ -1,6 +1,13 @@
 #include "board.h"
 
 #include <Wire.h>
+
+#ifndef GUIDY_TOUCH
+#define GUIDY_TOUCH 1
+#endif
+#if GUIDY_TOUCH
+#include <Adafruit_CST8XX.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 
@@ -103,11 +110,44 @@ static void lvglBegin() {
 
 static void encoderBegin();
 
+#if GUIDY_TOUCH
+static Adafruit_CST8XX touch;
+static bool touchOk = false;
+#endif
+
+// 터치 칩은 PCF8574 P0(리셋)·P2(INT) 로 powerOn() 에서 이미 깨움. 같은 I2C(38/39) 를 씀
+static void touchBegin() {
+#if GUIDY_TOUCH
+  touchOk = touch.begin(&Wire, TOUCH_ADDR);
+  Serial.printf("[touch] CST8xx %s\n", touchOk ? "ok" : "not found");
+#endif
+}
+
+bool pollTap() {
+#if GUIDY_TOUCH
+  static uint32_t lastRead = 0, lastTap = 0;
+  static bool down = false;
+  if (!touchOk || millis() - lastRead < 20) return false;  // I2C 읽기는 20ms 간격
+  lastRead = millis();
+  bool now = touch.touched() > 0;
+  bool tap = false;
+  if (down && !now && millis() - lastTap > 300) {  // 손을 뗄 때 한 번
+    tap = true;
+    lastTap = millis();
+  }
+  down = now;
+  return tap;
+#else
+  return false;
+#endif
+}
+
 void begin() {
   powerOn();
   displayBegin();
   lvglBegin();
   encoderBegin();
+  touchBegin();
 }
 
 void setBacklight(uint8_t level) { ledcWrite(PIN_BACKLIGHT, level); }

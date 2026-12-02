@@ -197,6 +197,8 @@ static void pollInput() {
     step++;
   }
 
+  if (board::pollTap()) apply(flow.onInput(INPUT_TAP, now));
+
   // 짧게(<0.8초) / 길게(0.8~3초, 뗄 때) / 3초 이상(누르는 중)
   static bool wasPressed = false;
   static bool veryLongSent = false;

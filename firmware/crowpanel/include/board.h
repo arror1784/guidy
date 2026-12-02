@@ -48,6 +48,9 @@ struct FlushStats {
 // 지금까지 누적값을 돌려주고 0 으로 초기화
 FlushStats takeFlushStats();
 
+// 화면 터치: 손을 뗄 때 한 번 true (탭). 300ms 안의 연속 탭은 무시. GUIDY_TOUCH=0 이면 항상 false
+bool pollTap();
+
 // 버튼 원시 상태 (true = 눌림, 50ms 디바운스 적용)
 bool buttonPressed();
 
