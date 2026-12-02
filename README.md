@@ -22,6 +22,8 @@ firmware/
   tests/            PC 에서 도는 단위 테스트 (42개)
 ```
 
+> **되돌리기:** 새 화면(v3) 작업이 발표 전까지 안 끝나면 `git checkout v2-demo-safe` 후 세 보드를 다시 업로드하면 지금까지 확인된 동작으로 돌아감.
+
 ## 개발 환경
 
 - **PlatformIO Core 6.2 이상** (VS Code PlatformIO 확장). 6.1 은 ESP32 플랫폼 설치가 거부됨.
