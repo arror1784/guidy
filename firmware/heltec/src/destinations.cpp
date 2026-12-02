@@ -75,4 +75,12 @@ bool loadHeadingOffset(float &deg) {
 
 void saveHeadingOffset(float deg) { prefs.putFloat("hdg_off", deg); }
 
+bool loadBeaconThreshold(int &dbm) {
+  if (!prefs.isKey("bcn_thr")) return false;
+  dbm = prefs.getInt("bcn_thr", -65);
+  return true;
+}
+
+void saveBeaconThreshold(int dbm) { prefs.putInt("bcn_thr", dbm); }
+
 }  // namespace dest

@@ -20,7 +20,7 @@ constexpr uint8_t BNO_ADDR_SECONDARY = 0x4B;
 
 // --- BLE 비콘 도착 판정 (실측 후 조정. 시리얼 명령 'tNN' 으로 현장에서 바꿀 수 있음) ---
 constexpr int BEACON_RSSI_THRESHOLD_DBM = -65;
-constexpr uint32_t BEACON_HOLD_MS = 2000;
+constexpr uint32_t BEACON_HOLD_MS = 1000;  // 기준 이상이 1초 유지되면 도착 (2026-12-02 요청으로 2초→1초)
 
 // --- LoRa (KR920) ---
 constexpr float LORA_FREQ_MHZ = 922.1f;  // 922.1~923.3MHz 구간 (LoRaWAN KR920 기본 EIRP 14dBm 구간)

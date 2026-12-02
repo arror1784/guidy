@@ -42,7 +42,7 @@ cd firmware/beacon    && $PIO run -e beacon1 -t upload
 
 | 보드 | 기능 |
 |---|---|
-| Heltec | BNO085 방향(자편각·장착 보정), GNSS 위치(정지 시 평균), BLE 비콘 도착 판정(RSSI 필터+2초 유지+히스테리시스), LoRa 일행 위치 송수신(5초+무작위 지연, 송신 전 채널 감지(LBT), FEM 자동 판별·출력 제한), 목적지 좌표를 현장에서 버튼으로 저장(NVS), USB 시리얼 명령(`n` 북쪽 보정, `b` RSSI 로그, `t-60` 기준값, `p`/`c` 좌표, `s` 상태) |
+| Heltec | BNO085 방향(자편각·장착 보정), GNSS 위치(정지 시 평균), BLE 비콘 도착 판정(RSSI 필터+2초 유지+히스테리시스), LoRa 일행 위치 송수신(5초+무작위 지연, 송신 전 채널 감지(LBT), FEM 자동 판별·출력 제한), 목적지 좌표를 현장에서 버튼으로 저장(NVS), USB 시리얼 명령(`n` 북쪽 보정, `b` RSSI 로그, `t-60` 기준값, `ta` 현재 비콘 위치를 도착 경계로 자동 설정, `p`/`c` 좌표, `s` 상태) |
 | CrowPanel | 화살표·거리·이름·모드·상태줄, 안내 문구(NO LINK / SIGNAL LOST / NO GPS / CALIBRATE), 도착 시 초록색. 링 회전·짧게·길게 누름을 Heltec 으로 전송. Heltec 없으면 데모 모드 |
 | 비콘 | `GUIDY-0N` 이름 + 제조사 데이터로 BLE 광고 (env beacon1/2/3) |
 

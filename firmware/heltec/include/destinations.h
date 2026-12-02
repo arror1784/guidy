@@ -26,4 +26,8 @@ void print();
 bool loadHeadingOffset(float &deg);
 void saveHeadingOffset(float deg);
 
+// 비콘 도착 기준 RSSI 도 저장 (시리얼 'ta' / 't-60')
+bool loadBeaconThreshold(int &dbm);
+void saveBeaconThreshold(int dbm);
+
 }  // namespace dest

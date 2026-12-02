@@ -10,7 +10,8 @@
 // USB 시리얼 명령 (pio device monitor 에서 입력 후 Enter)
 //   n      : 기기 정면을 진북으로 향한 채 입력 → 나침반 장착 보정 저장
 //   b      : 비콘 RSSI 로그 켜기/끄기 (도착 기준값 측정용)
-//   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (재부팅하면 config.h 값으로 돌아감)
+//   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (저장됨)
+//   ta     : 비콘을 '도착 경계' 위치에 두고 입력 → 5초 측정해서 그 자리를 경계로 기준값 자동 설정 (저장됨)
 //   p      : 목적지 목록·좌표 출력
 //   c      : 저장한 목적지 좌표 전부 지우기
 //   s      : 상태 요약 출력
@@ -18,6 +19,8 @@
 //   h90    : (가상 IMU 빌드) 기기가 보는 방향을 진북 기준 90° 로 지정
 #include <Arduino.h>
 #include <Wire.h>
+
+#include <algorithm>
 
 #include "config.h"
 #include "debug_oled.h"
@@ -186,6 +189,37 @@ static void handlePanelFrame() {
 
 // ---------------- 시리얼 명령 ----------------
 
+// 지금 선택한 목적지의 비콘이 놓인 자리를 "도착 경계"로 삼아 기준값을 정함.
+// 5초 동안 걸러진 RSSI 의 중앙값 - 3dB (경계에 서 있어도 도착으로 잡히도록 약간 여유)
+static void calibrateBeaconThreshold() {
+  const dest::Destination &d = dest::at(destIdx);
+  if (!d.beaconId) {
+    Serial.println("[ble] 이 목적지에는 비콘이 없음");
+    return;
+  }
+  Serial.printf("[ble] calibrating beacon %u for 5 s... 비콘과 기기를 움직이지 마세요\n", d.beaconId);
+  float samples[60];
+  int n = 0;
+  uint32_t start = millis();
+  while (millis() - start < 5000) {
+    uint32_t now = millis();
+    beacons::poll(now);
+    if (beacons::hasSignal(d.beaconId, now) && n < 60) samples[n++] = beacons::rssi(d.beaconId);
+    delay(80);
+  }
+  if (n < 10) {
+    Serial.printf("[ble] !! 신호가 부족함 (%d개). 비콘 전원/거리 확인\n", n);
+    return;
+  }
+  std::sort(samples, samples + n);
+  int threshold = static_cast<int>(lroundf(samples[n / 2])) - 3;
+  beacons::setThreshold(threshold);
+  dest::saveBeaconThreshold(threshold);
+  Serial.printf("[ble] median %.1f dBm -> threshold %d dBm (saved, 해제는 %d dBm 아래)\n", samples[n / 2], threshold,
+                threshold - 5);
+}
+
+
 static void printSummary() {
   double lat = 0, lon = 0;
   if (gnss::hasFix()) gnss::position(lat, lon);
@@ -235,11 +269,14 @@ static void handleCommand(const String &cmd) {
     on = !on;
     beacons::setLogging(on);
     Serial.printf("[ble] logging %s\n", on ? "on" : "off");
+  } else if (cmd == "ta") {
+    calibrateBeaconThreshold();
   } else if (cmd.startsWith("t")) {
     int v = cmd.substring(1).toInt();
     if (v < -20 && v > -110) {
       beacons::setThreshold(v);
-      Serial.printf("[ble] threshold = %d dBm\n", v);
+      dest::saveBeaconThreshold(v);
+      Serial.printf("[ble] threshold = %d dBm (saved)\n", v);
     }
   } else if (cmd == "p") {
     dest::print();
@@ -300,7 +337,7 @@ static void handleCommand(const String &cmd) {
       if (!swapped) Serial.println("[i2c] 바꿔서도 없음 -> 전원(VIN 3.3V)/GND/납땜/PS0·PS1(I2C 모드) 확인");
     }
   } else if (cmd.length()) {
-    Serial.println("commands: n b t-60 p c s i r h90");
+    Serial.println("commands: n b t-60 ta p c s i r h90");
   }
 }
 
@@ -383,6 +420,9 @@ void setup() {
   debugoled::begin();
   dest::begin();
   float off;
+  int thr;
+  if (dest::loadBeaconThreshold(thr)) Serial.printf("[ble] threshold loaded: %d dBm\n", thr);
+  else thr = BEACON_RSSI_THRESHOLD_DBM;
   if (!imu::isVirtual() && dest::loadHeadingOffset(off)) {
     imu::setMountOffset(off);
     Serial.printf("[imu] mount offset loaded: %.1f\n", off);
@@ -391,6 +431,7 @@ void setup() {
   gnss::begin();
   imu::begin();
   beacons::begin();
+  beacons::setThreshold(thr);
   loraOk = loralink::begin(GUIDY_GROUP_ID, selfId);
   sendName();
 }
