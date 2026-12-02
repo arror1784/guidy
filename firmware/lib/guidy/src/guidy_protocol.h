@@ -15,7 +15,7 @@
 
 namespace guidy {
 
-constexpr uint8_t PROTOCOL_VERSION = 1;
+constexpr uint8_t PROTOCOL_VERSION = 2;  // v2: StatusPayload 에 비콘 디버그 필드 추가
 constexpr uint8_t kSof0 = 0xAA;
 constexpr uint8_t kSof1 = 0x55;
 constexpr size_t kMaxPayload = 64;
@@ -81,6 +81,14 @@ struct StatusPayload {     // MSG_STATUS, 1Hz
   uint8_t gpsFix;          // 0 = 없음, 1 = 2D, 2 = 3D
   uint8_t satellites;
   uint8_t compassAccuracy; // BNO085 정확도 0(미보정) ~ 3(높음)
+  uint8_t debugFlags;      // DebugFlags (개발용 빌드에서만 켜짐)
+  int8_t beaconRssi;       // 선택한 목적지 비콘의 걸러진 RSSI (dBm), kNoRssi = 신호 없음
+  int8_t beaconThreshold;  // 도착 기준 RSSI (dBm)
+};
+
+constexpr int8_t kNoRssi = 127;
+enum DebugFlags : uint8_t {
+  DEBUG_SHOW_BEACON = 1 << 0,  // CrowPanel 에 비콘 RSSI 표시
 };
 
 constexpr size_t kMaxName = 24;
@@ -100,6 +108,7 @@ struct SelectPayload {     // MSG_SELECT
 #pragma pack(pop)
 
 static_assert(sizeof(NavPayload) == 7, "NavPayload layout");
+static_assert(sizeof(StatusPayload) == 8, "StatusPayload layout");
 static_assert(sizeof(PeerEntry) == 6, "PeerEntry layout");
 static_assert(sizeof(PeersPayload) <= kMaxPayload, "PeersPayload too big");
 static_assert(sizeof(NamePayload) <= kMaxPayload, "NamePayload too big");

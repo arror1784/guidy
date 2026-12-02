@@ -30,6 +30,7 @@ lv_obj_t *unitLabel;
 lv_obj_t *statusLabel;
 lv_obj_t *noticeLabel;
 lv_obj_t *modeLabel;
+lv_obj_t *debugLabel;
 
 lv_point_precise_t headPts[3];
 lv_point_precise_t tailPts[2];
@@ -112,6 +113,7 @@ void create() {
   statusLabel = makeLabel(&lv_font_montserrat_16, kDim, 96);
   noticeLabel = makeLabel(&lv_font_montserrat_18, lv_color_hex(0xFF5A5A), -110);
   modeLabel = makeLabel(&lv_font_montserrat_16, kDim, -150);
+  debugLabel = makeLabel(&lv_font_montserrat_18, lv_color_hex(0x5AC8FA), 130);
 
   lv_label_set_text(nameLabel, "---");
   lv_label_set_text(distLabel, "--");
@@ -119,6 +121,7 @@ void create() {
   lv_label_set_text(statusLabel, "");
   lv_label_set_text(noticeLabel, "");
   lv_label_set_text(modeLabel, "");
+  lv_label_set_text(debugLabel, "");
 
   applyColor();
   setArrow(0);
@@ -176,6 +179,11 @@ void setMode(uint8_t mode) {
   if (mode == last) return;
   last = mode;
   lv_label_set_text(modeLabel, mode == 2 ? "FRIEND" : mode == 1 ? "DESTINATION" : "");
+}
+
+void setDebug(const char *text) {
+  if (strcmp(lv_label_get_text(debugLabel), text) == 0) return;
+  lv_label_set_text(debugLabel, text);
 }
 
 void setNotice(const char *text) {

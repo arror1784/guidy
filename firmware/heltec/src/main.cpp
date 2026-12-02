@@ -101,6 +101,15 @@ static void sendStatus() {
   st.gpsFix = gnss::fixType();
   st.satellites = gnss::satellites();
   st.compassAccuracy = imu::accuracy();
+  st.beaconThreshold = static_cast<int8_t>(beacons::threshold());
+  st.beaconRssi = kNoRssi;
+  const dest::Destination &d = dest::at(destIdx);
+  uint32_t now = millis();
+  if (mode == MODE_DESTINATION && d.beaconId && beacons::hasSignal(d.beaconId, now))
+    st.beaconRssi = static_cast<int8_t>(lroundf(beacons::rssi(d.beaconId)));
+#if GUIDY_DEBUG_OLED
+  st.debugFlags |= DEBUG_SHOW_BEACON;  // 개발용 빌드에서만 CrowPanel 에 비콘 RSSI 표시
+#endif
   sendMessage(MSG_STATUS, st);
 }
 
@@ -384,6 +393,7 @@ static void updateDebugOled(uint32_t now) {
   d.panelFrames = panelParser.frames();
   d.panelErrors = panelParser.crcErrors();
   d.batteryPct = batteryPercent();
+  d.beaconThreshold = beacons::threshold();
   debugoled::update(d, now);
 #else
   (void)now;

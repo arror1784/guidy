@@ -14,6 +14,8 @@ void setName(const char *name);
 void setArrived(bool arrived);
 // 하단 상태줄
 void setStatus(uint8_t batteryPct, uint8_t gpsFix, uint8_t sats, uint8_t compassAcc);
+// 개발용 디버그 줄 (빈 문자열이면 숨김)
+void setDebug(const char *text);
 // 위쪽 모드 표시 ("DESTINATION" / "FRIEND")
 void setMode(uint8_t mode);
 // 빨간 안내 문구 (빈 문자열이면 숨김). 연결 끊김, 일행 신호 끊김, GPS 없음, 보정 필요 등

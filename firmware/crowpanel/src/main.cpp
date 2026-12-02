@@ -64,6 +64,16 @@ static void handleFrame() {
       }
       compassAccuracy = st.compassAccuracy;
       ui::setStatus(st.batteryPct, st.gpsFix, st.satellites, st.compassAccuracy);
+      if (st.debugFlags & DEBUG_SHOW_BEACON) {
+        char dbg[32];
+        if (st.beaconRssi == kNoRssi)
+          snprintf(dbg, sizeof(dbg), "BLE -- / %d", st.beaconThreshold);
+        else
+          snprintf(dbg, sizeof(dbg), "BLE %d / %d", st.beaconRssi, st.beaconThreshold);
+        ui::setDebug(dbg);
+      } else {
+        ui::setDebug("");
+      }
       break;
     }
     case MSG_NAME: {

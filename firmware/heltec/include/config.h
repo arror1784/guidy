@@ -37,5 +37,5 @@ constexpr uint32_t PEER_TX_JITTER_MS = 1000;
 
 // --- CrowPanel 갱신 주기 ---
 constexpr uint32_t NAV_PERIOD_MS = 66;  // 약 15Hz
-constexpr uint32_t STATUS_PERIOD_MS = 1000;
+constexpr uint32_t STATUS_PERIOD_MS = 500;  // 비콘 RSSI 디버그 표시 갱신 주기이기도 함
 constexpr uint32_t NAME_PERIOD_MS = 3000;

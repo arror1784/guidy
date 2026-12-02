@@ -24,6 +24,7 @@ struct Info {
   uint8_t peers;
   int16_t lastPeerRssi;   // 0 = 아직 없음
   int beaconRssi;         // 선택한 목적지 비콘의 RSSI, 신호 없으면 0
+  int beaconThreshold;    // 도착 기준
   bool arrived;
   uint32_t panelFrames;
   uint32_t panelErrors;

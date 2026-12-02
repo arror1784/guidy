@@ -79,9 +79,9 @@ void update(const Info &in, uint32_t now) {
   if (in.lastPeerRssi) oled.printf(" %d", in.lastPeerRssi);
   oled.printf("\n");
   if (in.beaconRssi)
-    oled.printf("BLE %d dBm\n", in.beaconRssi);
+    oled.printf("BLE %d / %d dBm\n", in.beaconRssi, in.beaconThreshold);
   else
-    oled.printf("BLE no beacon\n");
+    oled.printf("BLE none / %d dBm\n", in.beaconThreshold);
   oled.printf("Panel rx%lu err%lu\n", static_cast<unsigned long>(in.panelFrames),
               static_cast<unsigned long>(in.panelErrors));
   oled.display();
