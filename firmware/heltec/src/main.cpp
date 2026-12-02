@@ -234,8 +234,10 @@ static void printSummary() {
   if (gnss::hasFix()) gnss::position(lat, lon);
   Serial.printf("[sum] mode=%s dest=%s peer=%02X peers=%u\n", mode == MODE_DESTINATION ? "dest" : "party",
                 dest::at(destIdx).name, peerId, static_cast<unsigned>(peers.count()));
-  Serial.printf("[sum] gps fix=%d sats=%u pos=%.7f,%.7f bytes=%lu\n", gnss::hasFix(), gnss::satellites(), lat, lon,
-                gnss::bytesReceived());
+  Serial.printf("[sum] gps fix=%d sats=%u in_view=%lu pos=%.7f,%.7f bytes=%lu nmea_ok=%lu nmea_bad=%lu\n",
+                gnss::hasFix(), gnss::satellites(), static_cast<unsigned long>(gnss::satellitesInView()), lat, lon,
+                static_cast<unsigned long>(gnss::bytesReceived()), static_cast<unsigned long>(gnss::sentencesOk()),
+                static_cast<unsigned long>(gnss::sentencesFailed()));
   Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f recoveries=%lu\n", imu::ok(),
                 imu::accuracy(), imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value(),
                 static_cast<unsigned long>(imu::recoveries()));
@@ -378,6 +380,7 @@ static void updateDebugOled(uint32_t now) {
   d.gpsFix = gnss::hasFix();
   d.sats = gnss::satellites();
   d.gpsBytes = gnss::bytesReceived();
+  d.gpsInView = gnss::satellitesInView();
   d.imuOk = imu::ok();
   d.imuVirtual = imu::isVirtual();
   d.imuAcc = imu::accuracy();

@@ -15,6 +15,7 @@ struct Info {
   bool gpsFix;
   uint8_t sats;
   uint32_t gpsBytes;
+  uint32_t gpsInView;
   bool imuOk;
   bool imuVirtual;
   uint8_t imuAcc;

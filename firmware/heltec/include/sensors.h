@@ -28,6 +28,9 @@ void position(double &lat, double &lon);  // 멈춰 있을 땐 최근 평균
 uint8_t satellites();
 uint8_t fixType();  // 0 없음, 1 2D, 2 3D(추정)
 uint32_t bytesReceived();
+uint32_t sentencesOk();      // 체크섬 통과한 NMEA 문장 수 (0 이면 모듈/배선/보레이트 문제)
+uint32_t sentencesFailed();
+uint32_t satellitesInView();  // GSV 기준 하늘에 보이는 위성 수 (fix 전에도 나옴)
 }  // namespace gnss
 
 // ---------- BLE 비콘 스캔 ----------

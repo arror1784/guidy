@@ -14,6 +14,11 @@ static HardwareSerial port(1);
 static TinyGPSPlus gps;
 static guidy::GpsAverager<8> avg;
 static uint32_t bytes = 0;
+// GSV 문장의 '보이는 위성 수' 필드 (fix 전에도 하늘이 보이는지 알 수 있음). 시스템별(GP/GL/GB...) 최근 값 합산
+static TinyGPSCustom gpsInView(gps, "GPGSV", 3);
+static TinyGPSCustom bdsInView(gps, "BDGSV", 3);
+static TinyGPSCustom bdsInView2(gps, "GBGSV", 3);
+static TinyGPSCustom glnInView(gps, "GLGSV", 3);
 
 void begin() {
   pinMode(PIN_GNSS_EN, OUTPUT);
@@ -68,5 +73,13 @@ uint8_t fixType() {
 }
 
 uint32_t bytesReceived() { return bytes; }
+uint32_t sentencesOk() { return gps.passedChecksum(); }
+uint32_t sentencesFailed() { return gps.failedChecksum(); }
+uint32_t satellitesInView() {
+  uint32_t n = 0;
+  for (TinyGPSCustom *c : {&gpsInView, &bdsInView, &bdsInView2, &glnInView})
+    if (c->isValid()) n += atoi(c->value());
+  return n;
+}
 
 }  // namespace gnss
