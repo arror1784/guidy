@@ -50,7 +50,8 @@ enum InputEvent : uint8_t {
   INPUT_ROTATE_CW = 1,
   INPUT_ROTATE_CCW = 2,
   INPUT_SHORT_PRESS = 3,
-  INPUT_LONG_PRESS = 4,
+  INPUT_LONG_PRESS = 4,       // 0.8~3초 누르고 뗌
+  INPUT_VERY_LONG_PRESS = 5,  // 3초 이상 누름 (실제/가상 GPS 전환)
 };
 
 #pragma pack(push, 1)
@@ -78,7 +79,7 @@ struct PeersPayload {      // MSG_PEERS, 1Hz
 struct StatusPayload {     // MSG_STATUS, 1Hz
   uint8_t protocolVersion; // PROTOCOL_VERSION
   uint8_t batteryPct;
-  uint8_t gpsFix;          // 0 = 없음, 1 = 2D, 2 = 3D
+  uint8_t gpsFix;          // 0 = 없음, 1 = 2D, 2 = 3D, 3 = 가상 GPS (GPS_FIX_SIM)
   uint8_t satellites;
   uint8_t compassAccuracy; // BNO085 정확도 0(미보정) ~ 3(높음)
   uint8_t debugFlags;      // DebugFlags (개발용 빌드에서만 켜짐)
@@ -87,6 +88,7 @@ struct StatusPayload {     // MSG_STATUS, 1Hz
 };
 
 constexpr int8_t kNoRssi = 127;
+constexpr uint8_t GPS_FIX_SIM = 3;
 enum DebugFlags : uint8_t {
   DEBUG_SHOW_BEACON = 1 << 0,  // CrowPanel 에 비콘 RSSI 표시
 };

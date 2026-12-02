@@ -17,6 +17,7 @@ static FrameParser parser;
 
 static constexpr uint32_t kLinkTimeoutMs = 1500;
 static constexpr uint32_t kLongPressMs = 800;
+static constexpr uint32_t kVeryLongPressMs = 3000;
 
 static uint32_t lastNavAt = 0;
 static bool linkUp = false;
@@ -119,19 +120,21 @@ static void pollInput() {
     }
   }
 
+  // 짧게(<0.8초) = 모드 전환, 길게(0.8~3초, 뗄 때) = 현재 위치 저장, 3초 이상 = 실제/가상 GPS 전환
   static bool wasPressed = false;
-  static bool longSent = false;
+  static bool veryLongSent = false;
   static uint32_t pressedAt = 0;
   bool pressed = board::buttonPressed();
+  uint32_t held = millis() - pressedAt;
   if (pressed && !wasPressed) {
     pressedAt = millis();
-    longSent = false;
+    veryLongSent = false;
   }
-  if (pressed && !longSent && millis() - pressedAt >= kLongPressMs) {
-    longSent = true;
-    sendInput(INPUT_LONG_PRESS);
+  if (pressed && !veryLongSent && held >= kVeryLongPressMs) {
+    veryLongSent = true;
+    sendInput(INPUT_VERY_LONG_PRESS);
   }
-  if (!pressed && wasPressed && !longSent) sendInput(INPUT_SHORT_PRESS);
+  if (!pressed && wasPressed && !veryLongSent) sendInput(held >= kLongPressMs ? INPUT_LONG_PRESS : INPUT_SHORT_PRESS);
   wasPressed = pressed;
 }
 

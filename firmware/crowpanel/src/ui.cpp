@@ -169,9 +169,12 @@ void setArrived(bool arrived) {
 }
 
 void setStatus(uint8_t batteryPct, uint8_t gpsFix, uint8_t sats, uint8_t compassAcc) {
-  static const char *kFix[] = {"NO FIX", "2D", "3D"};
-  lv_label_set_text_fmt(statusLabel, "BAT %u%%   GPS %s (%u)   CAL %u/3", batteryPct, kFix[gpsFix > 2 ? 0 : gpsFix],
-                        sats, compassAcc);
+  static const char *kFix[] = {"NO FIX", "2D", "3D", "SIM"};
+  if (gpsFix == 3)
+    lv_label_set_text_fmt(statusLabel, "BAT %u%%   GPS SIM   CAL %u/3", batteryPct, compassAcc);
+  else
+    lv_label_set_text_fmt(statusLabel, "BAT %u%%   GPS %s (%u)   CAL %u/3", batteryPct, kFix[gpsFix > 2 ? 0 : gpsFix],
+                          sats, compassAcc);
 }
 
 void setMode(uint8_t mode) {

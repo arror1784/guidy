@@ -41,6 +41,15 @@ constexpr uint8_t LORA_CAD_DET_PEAK = 30;  // SX1262 SF9 권장값은 약 23. �
 constexpr uint8_t LORA_CAD_DET_MIN = 10;
 constexpr uint8_t LORA_CAD_MAX_BUSY = 3;
 
+// --- 가상 GPS (실내 시연·개발용, 버튼 3초 / 시리얼 'vg' 로 전환, NVS 에 저장) ---
+constexpr double SIM_START_DISTANCE_M = 40.0;  // 목적지에서 이만큼 떨어진 곳에서 출발
+constexpr double SIM_START_FROM_BEARING = 200.0;  // 목적지 기준 출발점 방향 (남남서)
+constexpr double SIM_SPEED_MPS = 1.2;          // 걷는 속도
+constexpr double SIM_STOP_DISTANCE_M = 3.0;    // 이 거리에서 멈춤 (도착은 실제 비콘으로)
+// 좌표를 저장한 목적지가 하나도 없을 때 쓰는 기준점 (대전시청 근처, 아무 곳이나 상관없음)
+constexpr double SIM_DEFAULT_LAT = 36.350412;
+constexpr double SIM_DEFAULT_LON = 127.384548;
+
 // --- CrowPanel 갱신 주기 ---
 constexpr uint32_t NAV_PERIOD_MS = 66;  // 약 15Hz
 constexpr uint32_t STATUS_PERIOD_MS = 500;  // 비콘 RSSI 디버그 표시 갱신 주기이기도 함

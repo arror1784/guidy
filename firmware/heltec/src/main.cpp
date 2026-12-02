@@ -12,6 +12,8 @@
 //   b      : 비콘 RSSI 로그 켜기/끄기 (도착 기준값 측정용)
 //   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (저장됨)
 //   g      : GPS NMEA 원문 출력 켜기/끄기
+//   vg     : 실제 GPS <-> 가상 GPS 전환 (저장됨, CrowPanel 버튼 3초와 같음)
+//   vr     : 가상 GPS 를 목적지에서 40m 떨어진 출발점으로 되돌림
 //   ta     : 비콘을 '도착 경계' 위치에 두고 입력 → 5초 측정해서 그 자리를 경계로 기준값 자동 설정 (저장됨)
 //   p      : 목적지 목록·좌표 출력
 //   c      : 저장한 목적지 좌표 전부 지우기
@@ -26,6 +28,7 @@
 #include "config.h"
 #include "debug_oled.h"
 #include "destinations.h"
+#include "guidy_gps_sim.h"
 #include "guidy_nav.h"
 #include "guidy_navigator.h"
 #include "guidy_peer_table.h"
@@ -51,6 +54,85 @@ static char noticeText[kMaxName] = "";
 static uint32_t noticeUntil = 0;
 static uint32_t lastNameAt = 0;
 
+// ---------------- 위치 소스: 실제 GPS / 가상 GPS ----------------
+
+static bool simGps = false;
+static GpsSim gpsSim(SIM_SPEED_MPS, SIM_STOP_DISTANCE_M);
+static uint32_t lastSimUpdate = 0;
+
+// 가상 목적지 기준점: 좌표 저장된 첫 목적지, 없으면 기본 좌표
+static void simBase(double &lat, double &lon) {
+  for (size_t i = 0; i < dest::count(); i++) {
+    if (dest::at(i).hasCoord) {
+      lat = dest::at(i).lat;
+      lon = dest::at(i).lon;
+      return;
+    }
+  }
+  lat = SIM_DEFAULT_LAT;
+  lon = SIM_DEFAULT_LON;
+}
+
+// 목적지 좌표. 저장 안 된 목적지는 가상 GPS 일 때만 가상 좌표를 씀
+static bool destTarget(size_t i, double &lat, double &lon) {
+  const dest::Destination &d = dest::at(i);
+  if (d.hasCoord) {
+    lat = d.lat;
+    lon = d.lon;
+    return true;
+  }
+  if (!simGps) return false;
+  double bl, bo;
+  simBase(bl, bo);
+  virtualDestination(bl, bo, static_cast<int>(i), lat, lon);
+  return true;
+}
+
+static bool posFix() { return simGps ? gpsSim.placed() : gnss::hasFix(); }
+
+static void posGet(double &lat, double &lon) {
+  if (simGps)
+    gpsSim.position(lat, lon);
+  else
+    gnss::position(lat, lon);
+}
+
+static void simRestart() {
+  double tl, to;
+  if (!destTarget(destIdx, tl, to)) simBase(tl, to);
+  gpsSim.startNear(tl, to, SIM_START_DISTANCE_M, SIM_START_FROM_BEARING);
+  lastSimUpdate = millis();
+}
+
+static void showNotice(const char *text, uint32_t ms = 2000);
+
+static void setSimGps(bool on) {
+  simGps = on;
+  dest::saveSimGps(on);
+  if (on) simRestart();
+  Serial.printf("[gps] source = %s\n", on ? "SIMULATED" : "real GNSS");
+  showNotice(on ? "GPS: SIMULATED" : "GPS: REAL");
+}
+
+static const struct PeerTable::Entry *selectedPeer();
+
+static void simUpdate(uint32_t now) {
+  if (!simGps) return;
+  uint32_t dt = now - lastSimUpdate;
+  if (dt < 100) return;
+  lastSimUpdate = now;
+  double tl = 0, to = 0;
+  bool has = false;
+  if (mode == MODE_DESTINATION) {
+    has = destTarget(destIdx, tl, to);
+  } else if (const PeerTable::Entry *p = selectedPeer()) {
+    has = p->flags & PEER_FLAG_GPS_FIX;
+    tl = p->latE7 / 1e7;
+    to = p->lonE7 / 1e7;
+  }
+  gpsSim.update(dt, has, tl, to);
+}
+
 // ---------------- CrowPanel 송신 ----------------
 
 template <typename T>
@@ -67,7 +149,7 @@ static void currentName(char *out, size_t cap) {
     snprintf(out, cap, "%s", noticeText);
   } else if (mode == MODE_DESTINATION) {
     const dest::Destination &d = dest::at(destIdx);
-    snprintf(out, cap, d.hasCoord ? "%s" : "%s (no pos)", d.name);
+    snprintf(out, cap, (d.hasCoord || simGps) ? "%s" : "%s (no pos)", d.name);
   } else if (const PeerTable::Entry *p = selectedPeer()) {
     snprintf(out, cap, "Friend %02X", p->deviceId);
   } else {
@@ -83,7 +165,7 @@ static void sendName() {
   lastNameAt = millis();  // loop 의 now 보다 클 수 있으므로 비교는 부호 있는 차이로
 }
 
-static void showNotice(const char *text, uint32_t ms = 2000) {
+static void showNotice(const char *text, uint32_t ms) {
   snprintf(noticeText, sizeof(noticeText), "%s", text);
   noticeUntil = millis() + ms;
   sendName();
@@ -99,8 +181,8 @@ static void sendStatus() {
   StatusPayload st{};
   st.protocolVersion = PROTOCOL_VERSION;
   st.batteryPct = batteryPercent();
-  st.gpsFix = gnss::fixType();
-  st.satellites = gnss::satellites();
+  st.gpsFix = simGps ? GPS_FIX_SIM : gnss::fixType();
+  st.satellites = simGps ? 0 : gnss::satellites();
   st.compassAccuracy = imu::accuracy();
   st.beaconThreshold = static_cast<int8_t>(beacons::threshold());
   st.beaconRssi = kNoRssi;
@@ -117,17 +199,15 @@ static void sendStatus() {
 static void sendNav(uint32_t now) {
   NavInput in{};
   in.mode = mode;
-  in.hasFix = gnss::hasFix();
-  if (in.hasFix) gnss::position(in.myLat, in.myLon);
+  in.hasFix = posFix();
+  if (in.hasFix) posGet(in.myLat, in.myLon);
   in.headingDeg = headingFilter.value();
   in.headingOk = imu::ok() && imu::accuracy() >= 2;
 
   if (mode == MODE_DESTINATION) {
     const dest::Destination &d = dest::at(destIdx);
     in.targetId = d.id;
-    in.hasTarget = d.hasCoord;
-    in.targetLat = d.lat;
-    in.targetLon = d.lon;
+    in.hasTarget = destTarget(destIdx, in.targetLat, in.targetLon);
     in.arrived = d.beaconId && beacons::arrived(d.beaconId, now);
   } else if (const PeerTable::Entry *p = selectedPeer()) {
     in.targetId = p->deviceId;
@@ -155,6 +235,10 @@ static void selectNextPeer(int dir) {
 }
 
 static void saveHere() {
+  if (simGps) {
+    showNotice("SIM: not saved");  // 가상 위치를 실제 목적지 좌표로 저장하지 않음
+    return;
+  }
   if (!gnss::hasFix()) {
     showNotice("No GPS fix");
     return;
@@ -193,6 +277,9 @@ static void handlePanelFrame() {
       break;
     case INPUT_LONG_PRESS:
       if (mode == MODE_DESTINATION) saveHere();
+      break;
+    case INPUT_VERY_LONG_PRESS:
+      setSimGps(!simGps);
       break;
   }
 }
@@ -235,7 +322,12 @@ static void printSummary() {
   if (gnss::hasFix()) gnss::position(lat, lon);
   Serial.printf("[sum] mode=%s dest=%s peer=%02X peers=%u\n", mode == MODE_DESTINATION ? "dest" : "party",
                 dest::at(destIdx).name, peerId, static_cast<unsigned>(peers.count()));
-  Serial.printf("[sum] gps fix=%d sats=%u in_view=%lu pos=%.7f,%.7f bytes=%lu nmea_ok=%lu nmea_bad=%lu\n",
+  if (simGps) {
+    double sl, so;
+    gpsSim.position(sl, so);
+    Serial.printf("[sum] gps SOURCE=SIMULATED pos=%.7f,%.7f\n", sl, so);
+  }
+  Serial.printf("[sum] gps(real) fix=%d sats=%u in_view=%lu pos=%.7f,%.7f bytes=%lu nmea_ok=%lu nmea_bad=%lu\n",
                 gnss::hasFix(), gnss::satellites(), static_cast<unsigned long>(gnss::satellitesInView()), lat, lon,
                 static_cast<unsigned long>(gnss::bytesReceived()), static_cast<unsigned long>(gnss::sentencesOk()),
                 static_cast<unsigned long>(gnss::sentencesFailed()));
@@ -282,6 +374,13 @@ static void handleCommand(const String &cmd) {
     on = !on;
     beacons::setLogging(on);
     Serial.printf("[ble] logging %s\n", on ? "on" : "off");
+  } else if (cmd == "vg") {
+    setSimGps(!simGps);
+  } else if (cmd == "vr") {
+    if (simGps) {
+      simRestart();
+      Serial.println("[gps] sim restarted 40 m away");
+    }
   } else if (cmd == "g") {
     static bool on = false;
     on = !on;
@@ -355,7 +454,7 @@ static void handleCommand(const String &cmd) {
       if (!swapped) Serial.println("[i2c] 바꿔서도 없음 -> 전원(VIN 3.3V)/GND/납땜/PS0·PS1(I2C 모드) 확인");
     }
   } else if (cmd.length()) {
-    Serial.println("commands: n b t-60 ta g p c s i r h90");
+    Serial.println("commands: n b t-60 ta g vg vr p c s i r h90");
   }
 }
 
@@ -384,6 +483,7 @@ static void updateDebugOled(uint32_t now) {
   d.selfId = selfId;
   d.mode = mode == MODE_DESTINATION ? "DEST" : "FRND";
   d.target = target;
+  d.gpsSim = simGps;
   d.gpsFix = gnss::hasFix();
   d.sats = gnss::satellites();
   d.gpsBytes = gnss::bytesReceived();
@@ -439,6 +539,11 @@ void setup() {
 
   debugoled::begin();
   dest::begin();
+  simGps = dest::loadSimGps();
+  if (simGps) {
+    simRestart();
+    Serial.println("[gps] source = SIMULATED (saved setting)");
+  }
   float off;
   int thr;
   if (dest::loadBeaconThreshold(thr)) Serial.printf("[ble] threshold loaded: %d dBm\n", thr);
@@ -460,6 +565,7 @@ void loop() {
   const uint32_t now = millis();
 
   gnss::poll();
+  simUpdate(now);
   bool freshHeading = imu::poll();
   beacons::poll(now);
   pollSerialCommands();
@@ -469,9 +575,9 @@ void loop() {
 
   // LoRa: 내 위치 송신 + 일행 수신
   PeerPacket mine{};
-  if (gnss::hasFix()) {
+  if (posFix()) {
     double lat, lon;
-    gnss::position(lat, lon);
+    posGet(lat, lon);
     mine.latE7 = static_cast<int32_t>(lat * 1e7);
     mine.lonE7 = static_cast<int32_t>(lon * 1e7);
     mine.flags |= PEER_FLAG_GPS_FIX;

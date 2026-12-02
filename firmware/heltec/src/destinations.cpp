@@ -83,4 +83,7 @@ bool loadBeaconThreshold(int &dbm) {
 
 void saveBeaconThreshold(int dbm) { prefs.putInt("bcn_thr", dbm); }
 
+bool loadSimGps() { return prefs.getBool("gps_sim", false); }
+void saveSimGps(bool on) { prefs.putBool("gps_sim", on); }
+
 }  // namespace dest

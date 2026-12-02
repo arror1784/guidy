@@ -30,4 +30,8 @@ void saveHeadingOffset(float deg);
 bool loadBeaconThreshold(int &dbm);
 void saveBeaconThreshold(int dbm);
 
+// 가상 GPS 사용 여부
+bool loadSimGps();
+void saveSimGps(bool on);
+
 }  // namespace dest

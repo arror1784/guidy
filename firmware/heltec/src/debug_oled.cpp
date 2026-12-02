@@ -65,7 +65,9 @@ void update(const Info &in, uint32_t now) {
   oled.setCursor(0, 0);
   oled.printf("GUIDY dev id%02X %3u%%\n", in.selfId, in.batteryPct);
   oled.printf("%s:%.13s%s\n", in.mode, in.target, in.arrived ? " ARR" : "");
-  if (in.gpsFix)
+  if (in.gpsSim)
+    oled.printf("GPS SIMULATED\n");
+  else if (in.gpsFix)
     oled.printf("GPS fix %u sat\n", in.sats);
   else
     oled.printf("GPS nofix view%lu %luk\n", static_cast<unsigned long>(in.gpsInView),

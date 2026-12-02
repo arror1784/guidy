@@ -12,6 +12,7 @@ struct Info {
   uint8_t selfId;
   const char *mode;       // "DEST" / "FRIEND"
   const char *target;     // 목적지/일행 이름
+  bool gpsSim;
   bool gpsFix;
   uint8_t sats;
   uint32_t gpsBytes;
