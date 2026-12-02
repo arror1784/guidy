@@ -46,6 +46,7 @@ static AngleFilter headingFilter(HEADING_FILTER_ALPHA);
 static uint8_t mode = MODE_DESTINATION;
 static size_t destIdx = 0;
 static uint8_t peerId = 0;  // 0 = 아직 선택 안 함
+static bool guideActive = false;  // CrowPanel 이 안내/도착 화면에 있음 (재부팅 복원용)
 static uint8_t selfId = 0;
 static bool loraOk = false;
 static int16_t lastPeerRssi = 0;
@@ -149,8 +150,14 @@ static void showNotice(const char *text, uint32_t) {
   Serial.printf("[notice] %s\n", text);
 }
 
-// 목적지 목록 전체 송신 (5초마다 + CrowPanel 이 요청할 때). 재부팅·누락돼도 다음 방송에 복구
+// 현재 안내 상태 + 목적지 목록 전체 송신 (5초마다 + CrowPanel 이 요청할 때).
+// 상태를 목록보다 먼저 보냄 → CrowPanel 이 재부팅 후 목록을 다 받는 순간 안내를 복원할 수 있음
 static void sendList() {
+  CurrentPayload cur{};
+  cur.mode = mode;
+  cur.targetId = mode == MODE_DESTINATION ? dest::at(destIdx).id : peerId;
+  cur.active = guideActive ? 1 : 0;
+  sendMessage(MSG_CURRENT, cur);
   uint8_t n = static_cast<uint8_t>(dest::count());
   for (uint8_t i = 0; i < n; i++) {
     const dest::Destination &d = dest::at(i);
@@ -268,13 +275,17 @@ static void handlePanelFrame() {
     case MSG_SELECT: {
       SelectPayload sel{};
       if (!panelParser.payloadAs(sel)) return;
-      if (sel.mode == MODE_DESTINATION) {
+      if (sel.mode == MODE_IDLE) {  // CrowPanel 이 선택 화면으로 돌아감 (안내 대상은 그대로 둠)
+        guideActive = false;
+      } else if (sel.mode == MODE_DESTINATION) {
         int idx = dest::indexOfId(sel.targetId);
         if (idx < 0) return;
+        guideActive = true;
         mode = MODE_DESTINATION;
         destIdx = static_cast<size_t>(idx);
         if (simGps) simRestart();  // 가상 GPS 는 새 목적지에서 40m 떨어진 곳부터 다시 걸음
       } else if (sel.mode == MODE_PARTY) {
+        guideActive = true;
         mode = MODE_PARTY;
         peerId = sel.targetId;
       }

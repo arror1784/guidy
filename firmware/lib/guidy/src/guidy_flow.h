@@ -28,6 +28,7 @@ enum FlowAction : uint8_t {
   ACT_ADMIN_SAVE = 1 << 4,        // MSG_ADMIN{SAVE_HERE, adminTargetId()} 송신
   ACT_ADMIN_TOGGLE_SIM = 1 << 5,  // MSG_ADMIN{TOGGLE_SIM}
   ACT_LIST_CHANGED = 1 << 6,      // 목록 내용이 바뀜 (화면 다시 그리기)
+  ACT_SEND_IDLE = 1 << 7,         // MSG_SELECT{MODE_IDLE} 송신 (안내 끝 → Heltec 이 '안내 중' 해제)
 };
 
 class ScreenFlow {
@@ -64,9 +65,17 @@ class ScreenFlow {
       cursor_ = itemCount() - 1;
       act |= ACT_CURSOR_CHANGED;
     }
-    if (screen_ == SCREEN_START && listComplete()) act |= setScreen(SCREEN_SELECT);
-    (void)now;
+    if (screen_ == SCREEN_START && listComplete()) act |= leaveStart(now);
     return act;
+  }
+
+  // Heltec 의 현재 안내 상태 (CrowPanel 재부팅 복원). 시작 화면에서만 의미 있음
+  uint8_t onCurrent(const CurrentPayload &c, uint32_t now) {
+    if (screen_ != SCREEN_START || restoreDone_) return ACT_NONE;
+    pendingRestore_ = c;
+    hasPendingRestore_ = true;
+    if (listComplete()) return leaveStart(now);
+    return ACT_NONE;
   }
 
   uint8_t onPeers(const PeersPayload &p, uint32_t now) {
@@ -123,14 +132,14 @@ class ScreenFlow {
         if (press) return confirmFriend(now);
         break;
       case SCREEN_GUIDE:
-        if (press) return setScreen(SCREEN_SELECT);
+        if (press) return setScreen(SCREEN_SELECT) | ACT_SEND_IDLE;
         break;
       case SCREEN_ARRIVED:
         if (press) {
           // 다음 목적지에 커서를 둠
           size_t idx = indexOfId(selectedId_);
           if (destinationCount() && idx < destinationCount()) cursor_ = (idx + 1) % destinationCount();
-          return setScreen(SCREEN_SELECT) | ACT_CURSOR_CHANGED;
+          return setScreen(SCREEN_SELECT) | ACT_CURSOR_CHANGED | ACT_SEND_IDLE;
         }
         break;
       default:
@@ -142,7 +151,7 @@ class ScreenFlow {
   // 주기적으로 호출 (시작 화면 시간 초과, 목록 요청)
   uint8_t tick(uint32_t now) {
     uint8_t act = ACT_NONE;
-    if (screen_ == SCREEN_START && now - startedAt_ >= kStartTimeoutMs) act |= setScreen(SCREEN_SELECT);
+    if (screen_ == SCREEN_START && now - startedAt_ >= kStartTimeoutMs) act |= leaveStart(now);
     if (!listComplete() && now - lastListReq_ >= kListReqPeriodMs) {
       lastListReq_ = now;
       act |= ACT_REQUEST_LIST;
@@ -185,6 +194,23 @@ class ScreenFlow {
     if (n == 0) return ACT_NONE;
     cur = (cur + n + dir) % n;
     return ACT_CURSOR_CHANGED;
+  }
+
+  // 시작 화면을 떠남: Heltec 이 안내 중이었으면 그 안내로 바로 복원, 아니면 선택 화면
+  uint8_t leaveStart(uint32_t now) {
+    restoreDone_ = true;
+    if (hasPendingRestore_ && pendingRestore_.active) {
+      const CurrentPayload &c = pendingRestore_;
+      bool known = c.mode == MODE_PARTY || (c.mode == MODE_DESTINATION && indexOfId(c.targetId) < count_);
+      if (known) {
+        if (c.mode == MODE_DESTINATION) cursor_ = indexOfId(c.targetId);
+        selectedMode_ = c.mode;
+        selectedId_ = c.targetId;
+        lastSelectSent_ = now;  // Heltec 은 이미 이 대상을 안내 중 → SELECT 를 다시 보내지 않음
+        return setScreen(SCREEN_GUIDE) | ACT_CURSOR_CHANGED;
+      }
+    }
+    return setScreen(SCREEN_SELECT);
   }
 
   uint8_t startGuide(uint8_t mode, uint8_t id, uint32_t now) {
@@ -239,6 +265,9 @@ class ScreenFlow {
   uint8_t selectedMode_ = MODE_IDLE;
   uint8_t selectedId_ = 0;
   uint8_t adminTargetId_ = 0;
+  CurrentPayload pendingRestore_ = {};
+  bool hasPendingRestore_ = false;
+  bool restoreDone_ = false;
 };
 
 }  // namespace guidy

@@ -300,6 +300,74 @@ void test_icon_keys() {
   TEST_ASSERT_EQUAL_STRING("viking", iconKey(ICON_VIKING));
 }
 
+
+// ---------- CrowPanel 재부팅 복원 ----------
+
+static CurrentPayload current(uint8_t mode, uint8_t id, bool active) {
+  CurrentPayload c{};
+  c.mode = mode;
+  c.targetId = id;
+  c.active = active ? 1 : 0;
+  return c;
+}
+
+void test_boot_restores_active_guide_without_resending_select() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onListItem(item(0, 3, 10, "와일드스톰", 1), 100);
+  f.onListItem(item(1, 3, 11, "후룸라이드", 2), 100);
+  // 목록이 다 오기 전에 상태가 와도 기억했다가
+  uint8_t a = f.onCurrent(current(MODE_DESTINATION, 11, true), 100);
+  TEST_ASSERT_FALSE(a & ACT_SEND_SELECT);
+  a = f.onListItem(item(2, 3, 12, "슈퍼바이킹", 3), 110);
+  TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
+  TEST_ASSERT_EQUAL(11, f.selectedId());
+  TEST_ASSERT_FALSE(a & ACT_SEND_SELECT);  // 다시 보내면 가상 GPS 가 처음부터 걸음
+  TEST_ASSERT_EQUAL(1, f.cursor());        // 돌아가면 그 목적지에 커서
+}
+
+void test_boot_inactive_state_goes_to_select() {
+  ScreenFlow f;
+  f.begin(0, false);
+  loadList(f, 100);
+  f.onCurrent(current(MODE_DESTINATION, 11, false), 110);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+}
+
+void test_boot_restores_friend_guide() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onCurrent(current(MODE_PARTY, 0x31, true), 100);
+  loadList(f, 110);
+  TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
+  TEST_ASSERT_EQUAL(MODE_PARTY, f.selectedMode());
+  TEST_ASSERT_EQUAL(0x31, f.selectedId());
+}
+
+void test_current_is_ignored_after_boot() {
+  ScreenFlow f = readyAtSelect();  // 이미 선택 화면
+  f.onCurrent(current(MODE_DESTINATION, 11, true), 300);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+}
+
+void test_restore_unknown_target_falls_back_to_select() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onCurrent(current(MODE_DESTINATION, 99, true), 100);
+  loadList(f, 110);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+}
+
+void test_leaving_guide_sends_idle() {
+  ScreenFlow f = guidingFirst();
+  uint8_t a = f.onInput(INPUT_SHORT_PRESS, 300);
+  TEST_ASSERT_TRUE(a & ACT_SEND_IDLE);
+  ScreenFlow g = guidingFirst();
+  g.onNav(nav(MODE_DESTINATION, 10, true), 300);  // 도착
+  a = g.onInput(INPUT_SHORT_PRESS, 400);
+  TEST_ASSERT_TRUE(a & ACT_SEND_IDLE);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_start_goes_to_select_when_list_complete);
@@ -323,5 +391,11 @@ int main(int, char **) {
   RUN_TEST(test_inputs_ignored_on_start_screen);
   RUN_TEST(test_arrow_frame_basic_and_hysteresis);
   RUN_TEST(test_icon_keys);
+  RUN_TEST(test_boot_restores_active_guide_without_resending_select);
+  RUN_TEST(test_boot_inactive_state_goes_to_select);
+  RUN_TEST(test_boot_restores_friend_guide);
+  RUN_TEST(test_current_is_ignored_after_boot);
+  RUN_TEST(test_restore_unknown_target_falls_back_to_select);
+  RUN_TEST(test_leaving_guide_sends_idle);
   return UNITY_END();
 }

@@ -15,7 +15,8 @@
 
 namespace guidy {
 
-constexpr uint8_t PROTOCOL_VERSION = 3;  // v3: 목적지 목록(LIST_ITEM)·선택·관리자 메시지, 이름 32바이트
+constexpr uint8_t PROTOCOL_VERSION = 4;  // v4: CrowPanel 재부팅 시 안내 상태 복원(MSG_CURRENT, MODE_IDLE 선택)
+// v3: 목적지 목록(LIST_ITEM)·선택·관리자 메시지, 이름 32바이트
 // v2: StatusPayload 에 비콘 디버그 필드 추가. StatusPayload 는 8바이트로 고정 (버전이 달라도 버전 바이트는 읽히도록)
 constexpr uint8_t kSof0 = 0xAA;
 constexpr uint8_t kSof1 = 0x55;
@@ -30,9 +31,10 @@ enum MsgType : uint8_t {
   MSG_STATUS = 0x03,
   MSG_NAME = 0x04,
   MSG_LIST_ITEM = 0x05,  // 목적지 목록 한 항목. Heltec 이 5초마다 전체 재방송 + LIST_REQ 에 응답
+  MSG_CURRENT = 0x06,    // Heltec 의 현재 안내 상태. LIST_REQ 에 응답할 때 목록 뒤에 보냄 (CrowPanel 재부팅 복원용)
   // CrowPanel -> Heltec
   MSG_INPUT = 0x81,      // 디버그용 (화면 흐름은 CrowPanel 이 처리)
-  MSG_SELECT = 0x82,     // 안내 대상 지정 (목적지 숫자 id 또는 일행 device id)
+  MSG_SELECT = 0x82,     // 안내 대상 지정 (목적지 숫자 id 또는 일행 device id). mode=MODE_IDLE 이면 안내 끝(선택 화면으로 돌아감)
   MSG_LIST_REQ = 0x83,   // 목록 다시 보내 달라
   MSG_ADMIN = 0x84,      // 관리자 동작 (위치 저장, GPS 전환)
 };
@@ -119,6 +121,12 @@ struct ListItemPayload {   // MSG_LIST_ITEM
   char name[kMaxName];     // UTF-8 한글 이름
 };
 
+struct CurrentPayload {    // MSG_CURRENT
+  uint8_t mode;            // 마지막으로 선택된 모드 (MODE_DESTINATION / MODE_PARTY)
+  uint8_t targetId;        // 마지막으로 선택된 대상
+  uint8_t active;          // 1 = 안내 중 (CrowPanel 이 안내/도착 화면에 있었음)
+};
+
 struct ListReqPayload {    // MSG_LIST_REQ
   uint8_t reserved;
 };
@@ -145,6 +153,7 @@ static_assert(sizeof(PeersPayload) <= kMaxPayload, "PeersPayload too big");
 static_assert(sizeof(NamePayload) <= kMaxPayload, "NamePayload too big");
 static_assert(sizeof(ListItemPayload) == 37, "ListItemPayload layout");
 static_assert(sizeof(AdminPayload) == 2, "AdminPayload layout");
+static_assert(sizeof(CurrentPayload) == 3, "CurrentPayload layout");
 
 // 프레임을 out 에 만들고 길이를 돌려줌. 공간이 모자라거나 payload 가 너무 크면 0.
 inline size_t encodeFrame(uint8_t type, const uint8_t *payload, size_t len, uint8_t *out, size_t outCap) {

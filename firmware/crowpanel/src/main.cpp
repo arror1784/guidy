@@ -100,6 +100,7 @@ static void apply(uint8_t act) {
     send(MSG_SELECT, sel);
     Serial.printf("[flow] select mode=%u id=%u\n", sel.mode, sel.targetId);
   }
+  if (act & ACT_SEND_IDLE) send(MSG_SELECT, SelectPayload{MODE_IDLE, 0});
   if (act & ACT_REQUEST_LIST) send(MSG_LIST_REQ, ListReqPayload{0});
   if (act & ACT_ADMIN_SAVE) {
     send(MSG_ADMIN, AdminPayload{ADMIN_SAVE_HERE, flow.adminTargetId()});
@@ -160,6 +161,14 @@ static void handleFrame() {
       ListItemPayload it{};
       if (!parser.payloadAs(it)) return;
       apply(flow.onListItem(it, now));
+      break;
+    }
+    case MSG_CURRENT: {  // 재부팅 직후 Heltec 이 안내 중이던 대상 → 시작 화면에서 바로 복원
+      CurrentPayload c{};
+      if (!parser.payloadAs(c)) return;
+      uint8_t act = flow.onCurrent(c, now);
+      if (act & ACT_SCREEN_CHANGED) Serial.printf("[flow] restored mode=%u id=%u\n", c.mode, c.targetId);
+      apply(act);
       break;
     }
     case MSG_PEERS: {
