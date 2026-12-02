@@ -37,6 +37,17 @@ void setBacklight(uint8_t level);  // 0~255
 int8_t pollEncoder();
 uint32_t encoderTransitions();  // 디버그용 누적 전이 수
 int32_t encoderNet();           // 디버그용 부호 있는 누적 전이 수
+// 화면 다시 그리기 측정 (프레임 = LVGL 한 번의 새로 고침, 여러 조각 flush 로 나뉨)
+struct FlushStats {
+  uint32_t frames;          // 측정 기간 동안 새로 고친 횟수
+  uint64_t pixels;          // 다시 그린 픽셀 합
+  uint32_t maxFramePixels;  // 한 프레임에서 다시 그린 최대 픽셀 수
+  uint64_t flushUs;         // flush(화면 전송) 시간 합
+  uint32_t maxFrameUs;      // 한 프레임 flush 최대 시간
+};
+// 지금까지 누적값을 돌려주고 0 으로 초기화
+FlushStats takeFlushStats();
+
 // 버튼 원시 상태 (true = 눌림, 50ms 디바운스 적용)
 bool buttonPressed();
 

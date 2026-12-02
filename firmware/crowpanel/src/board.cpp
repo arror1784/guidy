@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 
 namespace board {
 
@@ -58,6 +59,16 @@ static void displayBegin() {
   gfx->fillScreen(0x0000);
 }
 
+static FlushStats stats = {};
+static uint32_t framePixels = 0;
+static uint32_t frameUs = 0;
+
+FlushStats takeFlushStats() {
+  FlushStats s = stats;
+  stats = {};
+  return s;
+}
+
 static void lvglBegin() {
   lv_init();
   lv_tick_set_cb(millis);
@@ -72,7 +83,20 @@ static void lvglBegin() {
   lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
   lv_display_set_buffers(disp, buf1, buf2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp, [](lv_display_t *d, const lv_area_t *a, uint8_t *p) {
-    gfx->draw16bitRGBBitmap(a->x1, a->y1, reinterpret_cast<uint16_t *>(p), a->x2 - a->x1 + 1, a->y2 - a->y1 + 1);
+    int64_t t0 = esp_timer_get_time();
+    int32_t w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
+    gfx->draw16bitRGBBitmap(a->x1, a->y1, reinterpret_cast<uint16_t *>(p), w, h);
+    framePixels += static_cast<uint32_t>(w * h);
+    frameUs += static_cast<uint32_t>(esp_timer_get_time() - t0);
+    if (lv_display_flush_is_last(d)) {
+      stats.frames++;
+      stats.pixels += framePixels;
+      stats.flushUs += frameUs;
+      if (framePixels > stats.maxFramePixels) stats.maxFramePixels = framePixels;
+      if (frameUs > stats.maxFrameUs) stats.maxFrameUs = frameUs;
+      framePixels = 0;
+      frameUs = 0;
+    }
     lv_display_flush_ready(d);
   });
 }
