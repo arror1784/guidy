@@ -1,12 +1,22 @@
 // Guidy 나침반 - CrowPanel 2.1 (화면) 펌웨어
 //
-// 원칙: 계산은 Heltec 이 하고, 여기서는 받은 값을 그리고 입력만 돌려보냄.
-// 마일스톤 1: Heltec 없이 켜면 "NO LINK - DEMO" 상태로 링을 돌려 화살표를 움직일 수 있음.
-// Heltec 이 연결되면 NAV/STATUS/NAME 프레임 값으로 화살표·거리·이름·안내 문구를 그림.
+// 화면 흐름(시작 → 선택 → 안내 → 도착)은 여기서 결정 (guidy::ScreenFlow).
+// Heltec 은 목적지 목록(5초마다), 안내 대상의 방향·거리·도착(NAV), 상태(STATUS), 일행(PEERS)을 보냄.
+//
+// 조작: 링 = 넘기기, 버튼 짧게(또는 터치) = 확정/돌아가기.
+// 관리자 모드: 버튼을 누른 채 전원 켜기 → 길게(0.8~3초) = 여기 저장, 3초 이상 = 실제/가상 GPS 전환
+//
+// 시리얼 시험 명령 (Heltec 없이 화면 확인용)
+//   demo            : 시험용 목적지 3개 + 친구 1명 넣기
+//   nav 450 120 0   : 안내 대상의 방향 45.0°, 거리 120m, 도착 0/1
+//   fix 0|1|3       : GPS 상태 (0 없음, 1 있음, 3 가상)
+//   s               : 현재 상태 출력
 #include <Arduino.h>
 #include <lvgl.h>
 
 #include "board.h"
+#include "guidy_flow.h"
+#include "guidy_icons.h"
 #include "guidy_protocol.h"
 #include "ui.h"
 
@@ -14,57 +24,119 @@ using namespace guidy;
 
 static HardwareSerial heltecLink(1);
 static FrameParser parser;
+static ScreenFlow flow;
 
 static constexpr uint32_t kLinkTimeoutMs = 1500;
 static constexpr uint32_t kLongPressMs = 800;
 static constexpr uint32_t kVeryLongPressMs = 3000;
 
-static uint32_t lastNavAt = 0;
-static bool linkUp = false;
-static int16_t demoAngleDeci = 0;
-static int demoSteps = 0;
-static int demoClicks = 0;  // 데모 화면 가운데에 누적 칸 수 표시 (링 칸 수 측정용)
-static uint8_t lastNavFlags = 0;
-static uint8_t compassAccuracy = 3;
+static uint32_t lastFrameAt = 0;
+static NavPayload lastNav = {};
+static ui::Status status = {false, false, 0, 3, false, 255};
+static bool demoMode = false;  // 시리얼 demo 명령으로 켬 (연결 끊김 표시를 숨김)
 
-// 안내 문구 우선순위: 연결 끊김 > 일행 신호 끊김 > GPS 없음 > 나침반 보정 필요
-static void updateNotice() {
-  if (!linkUp) ui::setNotice("NO LINK - DEMO");
-  else if (lastNavFlags & NAV_FLAG_TARGET_STALE) ui::setNotice("SIGNAL LOST");
-  else if (!(lastNavFlags & NAV_FLAG_GPS_FIX)) ui::setNotice("NO GPS - SHOWING NORTH");
-  else if (compassAccuracy < 2) ui::setNotice("CALIBRATE: FIGURE 8");
-  else ui::setNotice("");
-}
+// ---------------- 송신 ----------------
 
-static void sendInput(InputEvent ev) {
-  InputPayload in{};
-  in.event = ev;
+template <typename T>
+static void send(MsgType type, const T &msg) {
   uint8_t buf[kMaxFrame];
-  size_t n = encodeMessage(MSG_INPUT, in, buf, sizeof(buf));
-  heltecLink.write(buf, n);
+  size_t n = encodeMessage(type, msg, buf, sizeof(buf));
+  if (n) heltecLink.write(buf, n);
 }
+
+// ---------------- 화면 갱신 ----------------
+
+static void friendName(uint8_t id, char *out, size_t cap) { snprintf(out, cap, "친구 %02X", id); }
+
+static void refreshScreen() {
+  ui::showScreen(flow.screen());
+  char buf[kMaxName + 8];
+  switch (flow.screen()) {
+    case SCREEN_SELECT:
+      if (flow.cursorIsFriends()) {
+        ui::setSelect("친구 찾기", ICON_FRIEND, flow.cursor(), flow.itemCount());
+      } else if (const ListItemPayload *it = flow.item(flow.cursor())) {
+        ui::setSelect(it->name, it->icon, flow.cursor(), flow.itemCount());
+      }
+      break;
+    case SCREEN_FRIENDS:
+      if (flow.friendCursorIsBack()) {
+        ui::setFriends(flow.friendItemCount() == 1 ? "아직 없어요 · 뒤로" : "뒤로", ICON_PIN, flow.friendCursor(),
+                       flow.friendItemCount());
+      } else {
+        friendName(flow.friendId(flow.friendCursor()), buf, sizeof(buf));
+        ui::setFriends(buf, ICON_FRIEND, flow.friendCursor(), flow.friendItemCount());
+      }
+      break;
+    case SCREEN_ARRIVED:
+      if (const ListItemPayload *it = flow.itemById(flow.selectedId())) ui::setArrived(it->name, it->icon);
+      break;
+    default:
+      break;
+  }
+}
+
+static void refreshGuide() {
+  if (flow.screen() != SCREEN_GUIDE) return;
+  char name[kMaxName + 8] = "";
+  if (flow.selectedMode() == MODE_PARTY) {
+    friendName(flow.selectedId(), name, sizeof(name));
+  } else if (const ListItemPayload *it = flow.itemById(flow.selectedId())) {
+    snprintf(name, sizeof(name), "%s", it->name);
+  }
+  bool matches = lastNav.mode == flow.selectedMode() && lastNav.targetId == flow.selectedId();
+  if (!matches) {
+    ui::setGuide(name, 0, 0xFFFF, false, false);  // 아직 이 대상의 안내 정보가 안 옴
+    return;
+  }
+  ui::setGuide(name, lastNav.relAngleDeci, lastNav.distanceM, lastNav.flags & NAV_FLAG_GPS_FIX,
+               lastNav.flags & NAV_FLAG_TARGET_STALE);
+}
+
+// 흐름이 요청한 일 처리
+static void apply(uint8_t act) {
+  if (act & ACT_SEND_SELECT) {
+    SelectPayload sel{flow.selectedMode(), flow.selectedId()};
+    send(MSG_SELECT, sel);
+    Serial.printf("[flow] select mode=%u id=%u\n", sel.mode, sel.targetId);
+  }
+  if (act & ACT_REQUEST_LIST) send(MSG_LIST_REQ, ListReqPayload{0});
+  if (act & ACT_ADMIN_SAVE) {
+    send(MSG_ADMIN, AdminPayload{ADMIN_SAVE_HERE, flow.adminTargetId()});
+    ui::showToast("여기 저장 요청", 1500);
+  }
+  if (act & ACT_ADMIN_TOGGLE_SIM) {
+    send(MSG_ADMIN, AdminPayload{ADMIN_TOGGLE_SIM, 0});
+    ui::showToast("GPS 전환 요청", 1500);
+  }
+  if (act & (ACT_SCREEN_CHANGED | ACT_CURSOR_CHANGED | ACT_LIST_CHANGED)) {
+    refreshScreen();
+    refreshGuide();
+  }
+  if (act & ACT_SCREEN_CHANGED) Serial.printf("[flow] screen=%u\n", flow.screen());
+}
+
+// ---------------- 수신 ----------------
 
 static void handleFrame() {
+  uint32_t now = millis();
+  lastFrameAt = now;
   switch (parser.type()) {
     case MSG_NAV: {
       NavPayload nav{};
       if (!parser.payloadAs(nav)) return;
-      lastNavAt = millis();
-      lastNavFlags = nav.flags;
-      ui::setMode(nav.mode);
-      ui::setArrow(nav.relAngleDeci);
-      ui::setArrived(nav.flags & NAV_FLAG_ARRIVED);
-      if (!(nav.flags & NAV_FLAG_ARRIVED)) ui::setDistance(nav.distanceM);
+      lastNav = nav;
+      apply(flow.onNav(nav, now));
+      refreshGuide();
       break;
     }
     case MSG_STATUS: {
       StatusPayload st{};
       if (!parser.payloadAs(st)) return;
-      if (st.protocolVersion != PROTOCOL_VERSION) {
-        Serial.printf("[link] protocol mismatch: heltec v%u, panel v%u\n", st.protocolVersion, PROTOCOL_VERSION);
-      }
-      compassAccuracy = st.compassAccuracy;
-      ui::setStatus(st.batteryPct, st.gpsFix, st.satellites, st.compassAccuracy);
+      status.versionMismatch = st.protocolVersion != PROTOCOL_VERSION;
+      status.batteryPct = st.batteryPct;
+      status.gpsFix = st.gpsFix;
+      status.compassAccuracy = st.compassAccuracy;
       if (st.debugFlags & DEBUG_SHOW_BEACON) {
         char dbg[32];
         if (st.beaconRssi == kNoRssi)
@@ -77,11 +149,23 @@ static void handleFrame() {
       }
       break;
     }
-    case MSG_NAME: {
+    case MSG_NAME: {  // Heltec 이 보내는 짧은 알림 (예: 관리자 저장 결과)
       NamePayload np{};
       if (!parser.payloadAs(np)) return;
       np.name[kMaxName - 1] = '\0';
-      ui::setName(np.name);
+      if (np.name[0]) ui::showToast(np.name, 2000);
+      break;
+    }
+    case MSG_LIST_ITEM: {
+      ListItemPayload it{};
+      if (!parser.payloadAs(it)) return;
+      apply(flow.onListItem(it, now));
+      break;
+    }
+    case MSG_PEERS: {
+      PeersPayload p{};
+      if (!parser.payloadAs(p)) return;
+      apply(flow.onPeers(p, now));
       break;
     }
     default:
@@ -94,68 +178,144 @@ static void pollLink() {
     if (parser.feed(static_cast<uint8_t>(heltecLink.read()))) handleFrame();
     while (parser.poll()) handleFrame();
   }
-  bool up = lastNavAt != 0 && millis() - lastNavAt < kLinkTimeoutMs;
-  if (up != linkUp) {
-    linkUp = up;
-    if (!up) {
-      ui::setMode(0);
-      ui::setArrived(false);
-      ui::setDistance(0xFFFF);
-    }
-  }
-  updateNotice();
+  status.linkUp = demoMode || (lastFrameAt != 0 && millis() - lastFrameAt < kLinkTimeoutMs);
+  status.admin = flow.admin();
+  ui::setStatus(status);
 }
 
+// ---------------- 입력 ----------------
+
 static void pollInput() {
+  uint32_t now = millis();
   int8_t step = board::pollEncoder();
-  if (step) {
-    sendInput(step > 0 ? INPUT_ROTATE_CW : INPUT_ROTATE_CCW);
-    Serial.printf("[enc] step %+d net=%ld\n", step, (long)board::encoderNet());
-    if (!linkUp) {  // 데모: 링 한 바퀴 = 화살표 한 바퀴
-      demoSteps = (demoSteps + step + board::kEncoderDetentsPerRev) % board::kEncoderDetentsPerRev;
-      demoAngleDeci = static_cast<int16_t>(demoSteps * 3600 / board::kEncoderDetentsPerRev);
-      demoClicks += step;
-      ui::setDistance(static_cast<uint16_t>(demoClicks < 0 ? -demoClicks : demoClicks));  // 데모: 가운데 숫자 = 누적 칸 수
-      ui::setArrow(demoAngleDeci);
-    }
+  while (step > 0) {
+    apply(flow.onInput(INPUT_ROTATE_CW, now));
+    step--;
+  }
+  while (step < 0) {
+    apply(flow.onInput(INPUT_ROTATE_CCW, now));
+    step++;
   }
 
-  // 짧게(<0.8초) = 모드 전환, 길게(0.8~3초, 뗄 때) = 현재 위치 저장, 3초 이상 = 실제/가상 GPS 전환
+  // 짧게(<0.8초) / 길게(0.8~3초, 뗄 때) / 3초 이상(누르는 중)
   static bool wasPressed = false;
   static bool veryLongSent = false;
   static uint32_t pressedAt = 0;
   bool pressed = board::buttonPressed();
-  uint32_t held = millis() - pressedAt;
+  uint32_t held = now - pressedAt;
   if (pressed && !wasPressed) {
-    pressedAt = millis();
+    pressedAt = now;
     veryLongSent = false;
   }
   if (pressed && !veryLongSent && held >= kVeryLongPressMs) {
     veryLongSent = true;
-    sendInput(INPUT_VERY_LONG_PRESS);
+    apply(flow.onInput(INPUT_VERY_LONG_PRESS, now));
   }
-  if (!pressed && wasPressed && !veryLongSent) sendInput(held >= kLongPressMs ? INPUT_LONG_PRESS : INPUT_SHORT_PRESS);
+  if (!pressed && wasPressed && !veryLongSent)
+    apply(flow.onInput(held >= kLongPressMs ? INPUT_LONG_PRESS : INPUT_SHORT_PRESS, now));
   wasPressed = pressed;
 }
+
+// ---------------- 시리얼 시험 명령 ----------------
+
+static ListItemPayload demoItem(uint8_t index, uint8_t id, const char *name, Icon icon, uint8_t beacon) {
+  ListItemPayload it{};
+  it.index = index;
+  it.count = 3;
+  it.id = id;
+  it.icon = icon;
+  it.beaconId = beacon;
+  snprintf(it.name, sizeof(it.name), "%s", name);
+  return it;
+}
+
+static void handleCommand(const String &cmd) {
+  uint32_t now = millis();
+  if (cmd == "demo") {
+    demoMode = true;
+    apply(flow.onListItem(demoItem(0, 1, "와일드스톰", ICON_COASTER, 1), now));
+    apply(flow.onListItem(demoItem(1, 2, "후룸라이드", ICON_FLUME, 2), now));
+    apply(flow.onListItem(demoItem(2, 3, "슈퍼바이킹", ICON_VIKING, 3), now));
+    PeersPayload p{};
+    p.count = 1;
+    p.peers[0].deviceId = 0x74;
+    apply(flow.onPeers(p, now));
+    status.gpsFix = 2;
+    status.batteryPct = 80;
+    Serial.println("[demo] list + 1 friend loaded");
+  } else if (cmd.startsWith("nav")) {
+    int ang = 0, dist = 0, arr = 0;
+    sscanf(cmd.c_str(), "nav %d %d %d", &ang, &dist, &arr);
+    NavPayload nav{};
+    nav.mode = flow.selectedMode();
+    nav.targetId = flow.selectedId();
+    nav.relAngleDeci = static_cast<int16_t>(ang);
+    nav.distanceM = static_cast<uint16_t>(dist);
+    nav.flags = NAV_FLAG_GPS_FIX | (arr ? NAV_FLAG_ARRIVED : 0);
+    lastNav = nav;
+    apply(flow.onNav(nav, now));
+    refreshGuide();
+  } else if (cmd.startsWith("fix")) {
+    status.gpsFix = static_cast<uint8_t>(cmd.substring(3).toInt());
+  } else if (cmd == "s") {
+    Serial.printf("[state] screen=%u cursor=%u/%u selected=%u/%u admin=%d list=%d link=%d\n", flow.screen(),
+                  (unsigned)flow.cursor(), (unsigned)flow.itemCount(), flow.selectedMode(), flow.selectedId(),
+                  flow.admin(), flow.listComplete(), status.linkUp);
+  } else if (cmd.length()) {
+    Serial.println("commands: demo | nav <angDeci> <distM> <arrived 0/1> | fix 0|1|3 | s");
+  }
+}
+
+static void pollSerial() {
+  static String line;
+  while (Serial.available()) {
+    char c = static_cast<char>(Serial.read());
+    if (c == '\n' || c == '\r') {
+      line.trim();
+      handleCommand(line);
+      line = "";
+    } else if (line.length() < 40) {
+      line += c;
+    }
+  }
+}
+
+// ---------------- 부팅 ----------------
 
 void setup() {
   Serial.begin(115200);
   board::begin();
+
+  // 관리자 모드: 전원 켤 때 버튼을 누르고 있으면 (0.3초 동안 확인)
+  bool admin = false;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 300) {
+    admin = board::buttonPressed();
+    delay(10);
+  }
+
   ui::create();
-  updateNotice();
   heltecLink.begin(115200, SERIAL_8N1, board::PIN_LINK_RX, board::PIN_LINK_TX);
-  Serial.println("[guidy] crowpanel boot");
+  flow.begin(millis(), admin);
+  ui::setStatus(status);
+  Serial.printf("[guidy] crowpanel boot, protocol v%u, admin=%d\n", PROTOCOL_VERSION, admin);
 }
 
 void loop() {
+  uint32_t now = millis();
   pollLink();
   pollInput();
+  pollSerial();
+  apply(flow.tick(now));
+  ui::tick(now);
 
   static uint32_t lastLog = 0;
-  if (millis() - lastLog >= 2000) {
-    lastLog = millis();
-    Serial.printf("[link] frames=%lu crc_err=%lu len_err=%lu up=%d enc_transitions=%lu\n", parser.frames(),
-                  parser.crcErrors(), parser.lenErrors(), linkUp, board::encoderTransitions());
+  if (now - lastLog >= 2000) {
+    lastLog = now;
+    board::FlushStats fs = board::takeFlushStats();
+    Serial.printf("[link] frames=%lu crc_err=%lu up=%d screen=%u | draw frames=%lu maxArea=%.1f%% maxFlush=%.1fms\n",
+                  parser.frames(), parser.crcErrors(), status.linkUp, flow.screen(), (unsigned long)fs.frames,
+                  100.0f * fs.maxFramePixels / (480.0f * 480.0f), fs.maxFrameUs / 1000.0f);
   }
 
   lv_timer_handler();
