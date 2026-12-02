@@ -1,0 +1,148 @@
+#include <RadioLib.h>
+#include <SPI.h>
+
+#include "config.h"
+#include "pins.h"
+#include "sensors.h"
+
+namespace loralink {
+
+namespace {
+
+SX1262 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO1, PIN_LORA_RST, PIN_LORA_BUSY);
+
+volatile bool irq = false;
+void IRAM_ATTR onDio1() { irq = true; }
+
+bool started = false;
+bool transmitting = false;
+uint32_t txStartedAt = 0;
+uint32_t nextTxAt = 0;
+uint8_t seq = 0;
+uint8_t group = 0;
+uint8_t self = 0;
+const char *fem = "unknown";
+
+// V4 보드의 LoRa 증폭기(FEM) 판별과 제어 핀 설정.
+// Meshtastic(src/mesh/LoRaFEMInterface.cpp)과 같은 방법: FEM 전원을 켠 뒤 GPIO2 를 읽어
+// HIGH 면 KCT8103L(V4.3), LOW 면 GC1109(V4.2).
+// 송신 중에만 HIGH 가 되어야 하는 핀(TX enable)을 돌려줌. 송신 이득(dB)도 함께.
+int setupFem(int &gainDb) {
+  pinMode(PIN_FEM_POWER, OUTPUT);
+  digitalWrite(PIN_FEM_POWER, HIGH);
+  delay(1);
+  pinMode(PIN_FEM_EN, INPUT);
+  delay(1);
+  bool kct = digitalRead(PIN_FEM_EN) == HIGH;
+  pinMode(PIN_FEM_EN, OUTPUT);
+  digitalWrite(PIN_FEM_EN, HIGH);  // CSD: 칩 활성
+  if (kct) {
+    fem = "KCT8103L (V4.3)";
+    gainDb = 13;
+    return PIN_FEM_CTX_V43;  // 송신 HIGH, 수신 LOW(LNA 사용)
+  }
+  fem = "GC1109 (V4.2)";
+  gainDb = 11;
+  return PIN_FEM_CPS_V42;  // 송신 HIGH(PA 사용), 수신 LOW
+}
+
+void scheduleNextTx(uint32_t now) { nextTxAt = now + PEER_TX_INTERVAL_MS + random(PEER_TX_JITTER_MS + 1); }
+
+}  // namespace
+
+bool begin(uint8_t groupId, uint8_t deviceId) {
+  group = groupId;
+  self = deviceId;
+
+  int gainDb = 0;
+  int txEnPin = setupFem(gainDb);
+  int8_t sxPower = static_cast<int8_t>(LORA_TARGET_DBM - gainDb);
+  if (sxPower < -9) sxPower = -9;
+
+  SPI.begin(PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_NSS);
+  int16_t st = radio.begin(LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_SYNC_WORD, sxPower, LORA_PREAMBLE,
+                           LORA_TCXO_V);
+  if (st != RADIOLIB_ERR_NONE) {
+    Serial.printf("[lora] !! begin failed, code %d\n", st);
+    return false;
+  }
+  radio.setDio2AsRfSwitch(true);
+  radio.setRfSwitchPins(RADIOLIB_NC, txEnPin);
+  radio.setCRC(true);
+  radio.setDio1Action(onDio1);
+  st = radio.startReceive();
+  if (st != RADIOLIB_ERR_NONE) {
+    Serial.printf("[lora] !! startReceive failed, code %d\n", st);
+    return false;
+  }
+  started = true;
+  scheduleNextTx(millis());
+  Serial.printf("[lora] %.1fMHz SF%u BW%.0f, FEM=%s, SX1262 %d dBm (+%d dB) = 약 %d dBm, group=0x%02X id=0x%02X\n",
+                LORA_FREQ_MHZ, LORA_SF, LORA_BW_KHZ, fem, sxPower, gainDb, sxPower + gainDb, group, self);
+  return true;
+}
+
+bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &received, int16_t &rssi) {
+  if (!started) return false;
+  bool got = false;
+
+  if (irq) {
+    irq = false;
+    if (transmitting) {
+      // 송신 완료가 맞는지 확인 (송신 시작 직전에 남은 수신 인터럽트로 송신을 끊지 않도록)
+      if (!(radio.getIrqFlags() & RADIOLIB_SX126X_IRQ_TX_DONE)) return got;
+      radio.finishTransmit();
+      transmitting = false;
+    } else {
+      size_t len = radio.getPacketLength();
+      uint8_t buf[guidy::kPeerPacketSize + 8];
+      if (len <= sizeof(buf) && radio.readData(buf, len) == RADIOLIB_ERR_NONE) {
+        guidy::PeerPacket p;
+        if (guidy::decodePeer(buf, len, p) && p.groupId == group && p.deviceId != self) {
+          received = p;
+          rssi = static_cast<int16_t>(radio.getRSSI());
+          got = true;
+        }
+      }
+    }
+    radio.startReceive();
+  }
+
+  if (transmitting && now - txStartedAt > 2000) {  // 송신 완료 인터럽트를 놓쳤을 때 복구
+    Serial.println("[lora] tx timeout, back to rx");
+    transmitting = false;
+    radio.finishTransmit();
+    radio.startReceive();
+  }
+
+  if (!transmitting && static_cast<int32_t>(now - nextTxAt) >= 0) {
+    guidy::PeerPacket p = mine;
+    p.groupId = group;
+    p.deviceId = self;
+    p.seq = seq++;
+    uint8_t buf[guidy::kPeerPacketSize];
+    guidy::encodePeer(p, buf);
+
+    // Listen-before-talk: 채널에 다른 LoRa 신호가 있으면 잠깐 뒤로 미룸 (충돌 감소, 국내 LBT 규정 대응)
+    radio.standby();
+    int16_t cad = radio.scanChannel();
+    irq = false;  // CAD 가 일으킨 인터럽트와 직전 수신 인터럽트 흔적을 지움
+    if (cad == RADIOLIB_LORA_DETECTED) {
+      nextTxAt = now + 200 + random(600);
+      radio.startReceive();
+      return got;
+    }
+    if (radio.startTransmit(buf, sizeof(buf)) == RADIOLIB_ERR_NONE) {
+      transmitting = true;
+      txStartedAt = now;
+    } else {
+      radio.startReceive();
+    }
+    scheduleNextTx(now);
+  }
+  return got;
+}
+
+const char *femName() { return fem; }
+
+}  // namespace loralink

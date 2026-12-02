@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+.omc/
+.DS_Store
+*.swp

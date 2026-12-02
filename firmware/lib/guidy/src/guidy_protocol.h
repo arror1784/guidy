@@ -1,0 +1,269 @@
+#pragma once
+// Heltec V4 <-> CrowPanel 2.1 UART 프레임
+//
+//   | 0xAA | 0x55 | TYPE | LEN | PAYLOAD[LEN] | CRC8 |
+//   CRC8 = crc8(TYPE, LEN, PAYLOAD...)   (CRC-8/SMBUS)
+//
+// 115200 bps 8N1. 두 보드 모두 ESP32-S3(리틀엔디언)이라 페이로드는 packed struct 를 그대로 보냄.
+// 구조체를 바꾸면 양쪽 펌웨어를 함께 다시 빌드해야 함 (PROTOCOL_VERSION 올리기).
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "guidy_crc.h"
+
+namespace guidy {
+
+constexpr uint8_t PROTOCOL_VERSION = 1;
+constexpr uint8_t kSof0 = 0xAA;
+constexpr uint8_t kSof1 = 0x55;
+constexpr size_t kMaxPayload = 64;
+constexpr size_t kFrameOverhead = 5;  // SOF0 SOF1 TYPE LEN CRC
+constexpr size_t kMaxFrame = kMaxPayload + kFrameOverhead;
+
+enum MsgType : uint8_t {
+  // Heltec -> CrowPanel
+  MSG_NAV = 0x01,
+  MSG_PEERS = 0x02,
+  MSG_STATUS = 0x03,
+  MSG_NAME = 0x04,
+  // CrowPanel -> Heltec
+  MSG_INPUT = 0x81,
+  MSG_SELECT = 0x82,
+};
+
+enum Mode : uint8_t {
+  MODE_IDLE = 0,
+  MODE_DESTINATION = 1,
+  MODE_PARTY = 2,
+};
+
+enum NavFlags : uint8_t {
+  NAV_FLAG_GPS_FIX = 1 << 0,
+  NAV_FLAG_ARRIVED = 1 << 1,
+  NAV_FLAG_HEADING_OK = 1 << 2,  // BNO085 보정 정확도가 충분함
+  NAV_FLAG_TARGET_STALE = 1 << 3,  // 일행 모드: 30초 이상 소식 없음
+};
+
+enum InputEvent : uint8_t {
+  INPUT_ROTATE_CW = 1,
+  INPUT_ROTATE_CCW = 2,
+  INPUT_SHORT_PRESS = 3,
+  INPUT_LONG_PRESS = 4,
+};
+
+#pragma pack(push, 1)
+struct NavPayload {        // MSG_NAV, 10~20Hz
+  uint8_t mode;            // Mode
+  uint8_t targetId;        // 목적지 ID 또는 일행 device_id
+  int16_t relAngleDeci;    // 화면 화살표 각도, 0.1° 단위, 시계방향 + (0 = 기기 정면)
+  uint16_t distanceM;      // m, 65535 = 알 수 없음
+  uint8_t flags;           // NavFlags
+};
+
+struct PeerEntry {
+  uint8_t deviceId;
+  int16_t relAngleDeci;
+  uint16_t distanceM;
+  uint8_t ageS;            // 마지막 수신 후 경과 초 (255 = 255초 이상)
+};
+
+constexpr size_t kMaxPeers = 8;
+struct PeersPayload {      // MSG_PEERS, 1Hz
+  uint8_t count;
+  PeerEntry peers[kMaxPeers];
+};
+
+struct StatusPayload {     // MSG_STATUS, 1Hz
+  uint8_t protocolVersion; // PROTOCOL_VERSION
+  uint8_t batteryPct;
+  uint8_t gpsFix;          // 0 = 없음, 1 = 2D, 2 = 3D
+  uint8_t satellites;
+  uint8_t compassAccuracy; // BNO085 정확도 0(미보정) ~ 3(높음)
+};
+
+constexpr size_t kMaxName = 24;
+struct NamePayload {       // MSG_NAME, 목적지 선택 시
+  uint8_t id;
+  char name[kMaxName];     // UTF-8, NUL 종료 (24바이트면 한글 7자 정도)
+};
+
+struct InputPayload {      // MSG_INPUT
+  uint8_t event;           // InputEvent
+};
+
+struct SelectPayload {     // MSG_SELECT
+  uint8_t mode;
+  uint8_t targetId;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(NavPayload) == 7, "NavPayload layout");
+static_assert(sizeof(PeerEntry) == 6, "PeerEntry layout");
+static_assert(sizeof(PeersPayload) <= kMaxPayload, "PeersPayload too big");
+static_assert(sizeof(NamePayload) <= kMaxPayload, "NamePayload too big");
+
+// 프레임을 out 에 만들고 길이를 돌려줌. 공간이 모자라거나 payload 가 너무 크면 0.
+inline size_t encodeFrame(uint8_t type, const uint8_t *payload, size_t len, uint8_t *out, size_t outCap) {
+  if (len > kMaxPayload || outCap < len + kFrameOverhead) return 0;
+  out[0] = kSof0;
+  out[1] = kSof1;
+  out[2] = type;
+  out[3] = static_cast<uint8_t>(len);
+  if (len) memcpy(out + 4, payload, len);
+  out[4 + len] = crc8(out + 2, 2 + len);
+  return len + kFrameOverhead;
+}
+
+template <typename T>
+inline size_t encodeMessage(uint8_t type, const T &msg, uint8_t *out, size_t outCap) {
+  static_assert(sizeof(T) <= kMaxPayload, "message too big");
+  return encodeFrame(type, reinterpret_cast<const uint8_t *>(&msg), sizeof(T), out, outCap);
+}
+
+// 바이트를 하나씩 넣는 스트리밍 파서. 부트 로그 등 쓰레기 바이트는 SOF/LEN/CRC 검사로 걸러짐.
+//
+// 쓰레기 안에 우연히 0xAA 0x55 가 있으면 그 뒤 진짜 프레임의 앞부분까지 "가짜 프레임"의 payload 로
+// 먹어버릴 수 있음. 그래서 검사에 실패하면 가짜 SOF 다음 바이트부터 다시 훑어서(replay) 진짜 프레임을 살림.
+class FrameParser {
+ public:
+  // 완전한 프레임이 들어오면 true. 이후 type()/payload() 는 다음 feed() 전까지 유효.
+  // replay 중 프레임이 완성되고 남은 바이트는 다음 feed() 호출 때 이어서 처리됨.
+  bool feed(uint8_t b) {
+    if (pendLen_ >= sizeof(pend_)) {  // 이론상 도달 불가. 방어용.
+      pendLen_ = pendPos_ = 0;
+    }
+    pend_[pendLen_++] = b;
+    return poll();
+  }
+
+  // 새 바이트 없이 대기 중인 바이트만 처리. 수신 루프 끝에서 `while (p.poll()) handle();` 로 비워 줄 것.
+  bool poll() {
+    while (pendPos_ < pendLen_) {
+      Step r = step(pend_[pendPos_++]);
+      if (r == STEP_FRAME) {
+        compactPending();
+        return true;
+      }
+      if (r == STEP_FAIL) replayAfterFailure();
+    }
+    pendLen_ = pendPos_ = 0;
+    return false;
+  }
+
+  void reset() {
+    state_ = WAIT_SOF0;
+    rawLen_ = 0;
+    pendLen_ = pendPos_ = 0;
+  }
+
+  uint8_t type() const { return type_; }
+  uint8_t length() const { return len_; }
+  const uint8_t *payload() const { return buf_; }
+
+  template <typename T>
+  bool payloadAs(T &out) const {
+    if (len_ != sizeof(T)) return false;
+    memcpy(&out, buf_, sizeof(T));
+    return true;
+  }
+
+  uint32_t frames() const { return frames_; }
+  uint32_t crcErrors() const { return crcErrors_; }
+  uint32_t lenErrors() const { return lenErrors_; }
+
+ private:
+  enum State : uint8_t { WAIT_SOF0, WAIT_SOF1, WAIT_TYPE, WAIT_LEN, WAIT_PAYLOAD, WAIT_CRC };
+  enum Step : uint8_t { STEP_NONE, STEP_FRAME, STEP_FAIL };
+
+  Step step(uint8_t b) {
+    switch (state_) {
+      case WAIT_SOF0:
+        if (b == kSof0) {
+          raw_[0] = b;
+          rawLen_ = 1;
+          state_ = WAIT_SOF1;
+        }
+        return STEP_NONE;
+      case WAIT_SOF1:
+        if (b == kSof1) {
+          raw_[rawLen_++] = b;
+          state_ = WAIT_TYPE;
+        } else if (b != kSof0) {  // 0xAA 0xAA 0x55 는 허용 (raw_ 는 [AA] 그대로)
+          state_ = WAIT_SOF0;
+          rawLen_ = 0;
+        }
+        return STEP_NONE;
+      case WAIT_TYPE:
+        raw_[rawLen_++] = b;
+        type_ = b;
+        state_ = WAIT_LEN;
+        return STEP_NONE;
+      case WAIT_LEN:
+        raw_[rawLen_++] = b;
+        if (b > kMaxPayload) {
+          lenErrors_++;
+          return STEP_FAIL;
+        }
+        len_ = b;
+        idx_ = 0;
+        state_ = len_ ? WAIT_PAYLOAD : WAIT_CRC;
+        return STEP_NONE;
+      case WAIT_PAYLOAD:
+        raw_[rawLen_++] = b;
+        buf_[idx_++] = b;
+        if (idx_ >= len_) state_ = WAIT_CRC;
+        return STEP_NONE;
+      case WAIT_CRC: {
+        raw_[rawLen_++] = b;
+        uint8_t hdr[2] = {type_, len_};
+        if (crc8(buf_, len_, crc8(hdr, 2)) == b) {
+          state_ = WAIT_SOF0;
+          rawLen_ = 0;
+          frames_++;
+          return STEP_FRAME;
+        }
+        crcErrors_++;
+        return STEP_FAIL;
+      }
+    }
+    return STEP_NONE;
+  }
+
+  // 실패한 시도의 바이트 중 첫 SOF 다음부터를 남은 입력 앞에 다시 끼워 넣음.
+  void replayAfterFailure() {
+    uint8_t tmp[sizeof(pend_)];
+    size_t n = 0;
+    for (size_t i = 1; i < rawLen_; i++) tmp[n++] = raw_[i];
+    for (size_t i = pendPos_; i < pendLen_ && n < sizeof(tmp); i++) tmp[n++] = pend_[i];
+    memcpy(pend_, tmp, n);
+    pendLen_ = n;
+    pendPos_ = 0;
+    rawLen_ = 0;
+    state_ = WAIT_SOF0;
+  }
+
+  void compactPending() {
+    size_t rest = pendLen_ - pendPos_;
+    if (rest) memmove(pend_, pend_ + pendPos_, rest);
+    pendLen_ = rest;
+    pendPos_ = 0;
+  }
+
+  State state_ = WAIT_SOF0;
+  uint8_t raw_[kMaxFrame] = {};  // 현재 시도 중인 프레임의 원본 바이트
+  size_t rawLen_ = 0;
+  uint8_t pend_[2 * kMaxFrame + 2] = {};  // 처리 대기 바이트 (replay 포함)
+  size_t pendLen_ = 0;
+  size_t pendPos_ = 0;
+  uint8_t type_ = 0;
+  uint8_t len_ = 0;
+  size_t idx_ = 0;
+  uint8_t buf_[kMaxPayload] = {};
+  uint32_t frames_ = 0;
+  uint32_t crcErrors_ = 0;
+  uint32_t lenErrors_ = 0;
+};
+
+}  // namespace guidy

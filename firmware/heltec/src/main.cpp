@@ -1,0 +1,343 @@
+// Guidy 나침반 - Heltec V4 (두뇌) 펌웨어
+//
+// 하는 일: BNO085 방향 + GNSS 위치 + BLE 비콘 도착 판정 + LoRa 일행 위치 → CrowPanel 로 화살표 정보 송신
+//
+// CrowPanel 링/버튼 조작
+//   링 돌리기    : 목적지(또는 일행) 바꾸기
+//   짧게 누르기  : 목적지 모드 <-> 일행 모드
+//   길게 누르기  : (목적지 모드) 지금 GPS 위치를 선택한 목적지 좌표로 저장
+//
+// USB 시리얼 명령 (pio device monitor 에서 입력 후 Enter)
+//   n      : 기기 정면을 진북으로 향한 채 입력 → 나침반 장착 보정 저장
+//   b      : 비콘 RSSI 로그 켜기/끄기 (도착 기준값 측정용)
+//   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (재부팅하면 config.h 값으로 돌아감)
+//   p      : 목적지 목록·좌표 출력
+//   c      : 저장한 목적지 좌표 전부 지우기
+//   s      : 상태 요약 출력
+#include <Arduino.h>
+
+#include "config.h"
+#include "destinations.h"
+#include "guidy_nav.h"
+#include "guidy_navigator.h"
+#include "guidy_peer_table.h"
+#include "guidy_protocol.h"
+#include "pins.h"
+#include "sensors.h"
+
+using namespace guidy;
+
+static HardwareSerial &panel = Serial0;
+static FrameParser panelParser;
+static PeerTable peers;
+static AngleFilter headingFilter(HEADING_FILTER_ALPHA);
+
+static uint8_t mode = MODE_DESTINATION;
+static size_t destIdx = 0;
+static uint8_t peerId = 0;  // 0 = 아직 선택 안 함
+static uint8_t selfId = 0;
+static bool loraOk = false;
+
+static char noticeText[kMaxName] = "";
+static uint32_t noticeUntil = 0;
+static uint32_t lastNameAt = 0;
+
+// ---------------- CrowPanel 송신 ----------------
+
+template <typename T>
+static void sendMessage(MsgType type, const T &msg) {
+  uint8_t buf[kMaxFrame];
+  size_t n = encodeMessage(type, msg, buf, sizeof(buf));
+  if (n) panel.write(buf, n);
+}
+
+static const PeerTable::Entry *selectedPeer() { return peerId ? peers.find(peerId) : nullptr; }
+
+static void currentName(char *out, size_t cap) {
+  if (millis() < noticeUntil) {
+    snprintf(out, cap, "%s", noticeText);
+  } else if (mode == MODE_DESTINATION) {
+    const dest::Destination &d = dest::at(destIdx);
+    snprintf(out, cap, d.hasCoord ? "%s" : "%s (no pos)", d.name);
+  } else if (const PeerTable::Entry *p = selectedPeer()) {
+    snprintf(out, cap, "Friend %02X", p->deviceId);
+  } else {
+    snprintf(out, cap, "Waiting friends");
+  }
+}
+
+static void sendName() {
+  NamePayload np{};
+  np.id = mode == MODE_DESTINATION ? dest::at(destIdx).id : peerId;
+  currentName(np.name, sizeof(np.name));
+  sendMessage(MSG_NAME, np);
+  lastNameAt = millis();  // loop 의 now 보다 클 수 있으므로 비교는 부호 있는 차이로
+}
+
+static void showNotice(const char *text, uint32_t ms = 2000) {
+  snprintf(noticeText, sizeof(noticeText), "%s", text);
+  noticeUntil = millis() + ms;
+  sendName();
+}
+
+static uint8_t batteryPercent() {
+  float v = analogReadMilliVolts(PIN_BAT_ADC) * BAT_DIVIDER / 1000.0f;
+  float pct = (v - 3.3f) / (4.2f - 3.3f) * 100.0f;
+  return static_cast<uint8_t>(constrain(pct, 0.0f, 100.0f));
+}
+
+static void sendStatus() {
+  StatusPayload st{};
+  st.protocolVersion = PROTOCOL_VERSION;
+  st.batteryPct = batteryPercent();
+  st.gpsFix = gnss::fixType();
+  st.satellites = gnss::satellites();
+  st.compassAccuracy = imu::accuracy();
+  sendMessage(MSG_STATUS, st);
+}
+
+static void sendNav(uint32_t now) {
+  NavInput in{};
+  in.mode = mode;
+  in.hasFix = gnss::hasFix();
+  if (in.hasFix) gnss::position(in.myLat, in.myLon);
+  in.headingDeg = headingFilter.value();
+  in.headingOk = imu::ok() && imu::accuracy() >= 2;
+
+  if (mode == MODE_DESTINATION) {
+    const dest::Destination &d = dest::at(destIdx);
+    in.targetId = d.id;
+    in.hasTarget = d.hasCoord;
+    in.targetLat = d.lat;
+    in.targetLon = d.lon;
+    in.arrived = d.beaconId && beacons::arrived(d.beaconId, now);
+  } else if (const PeerTable::Entry *p = selectedPeer()) {
+    in.targetId = p->deviceId;
+    in.hasTarget = p->flags & PEER_FLAG_GPS_FIX;
+    in.targetLat = p->latE7 / 1e7;
+    in.targetLon = p->lonE7 / 1e7;
+    in.targetStale = peers.stale(*p, now);
+  }
+  sendMessage(MSG_NAV, computeNav(in));
+}
+
+// ---------------- 입력 처리 ----------------
+
+static void selectNextPeer(int dir) {
+  size_t n = peers.count();
+  if (n == 0) {
+    peerId = 0;
+    return;
+  }
+  size_t cur = 0;
+  for (size_t i = 0; i < n; i++)
+    if (peers.at(i).deviceId == peerId) cur = i;
+  size_t next = peerId ? (cur + n + dir) % n : 0;
+  peerId = peers.at(next).deviceId;
+}
+
+static void saveHere() {
+  if (!gnss::hasFix()) {
+    showNotice("No GPS fix");
+    return;
+  }
+  double lat, lon;
+  gnss::position(lat, lon);
+  if (dest::saveCoord(destIdx, lat, lon)) {
+    Serial.printf("[dest] saved %s = %.7f, %.7f\n", dest::at(destIdx).name, lat, lon);
+    showNotice("Saved here!");
+  } else {
+    showNotice("Save failed");
+  }
+}
+
+static void handlePanelFrame() {
+  if (panelParser.type() != MSG_INPUT) return;
+  InputPayload in{};
+  if (!panelParser.payloadAs(in)) return;
+  switch (in.event) {
+    case INPUT_ROTATE_CW:
+    case INPUT_ROTATE_CCW: {
+      int dir = in.event == INPUT_ROTATE_CW ? 1 : -1;
+      if (mode == MODE_DESTINATION) {
+        destIdx = (destIdx + dest::count() + dir) % dest::count();
+      } else {
+        selectNextPeer(dir);
+      }
+      noticeUntil = 0;
+      sendName();
+      break;
+    }
+    case INPUT_SHORT_PRESS:
+      mode = mode == MODE_DESTINATION ? MODE_PARTY : MODE_DESTINATION;
+      if (mode == MODE_PARTY && !peerId) selectNextPeer(1);
+      showNotice(mode == MODE_DESTINATION ? "Destination mode" : "Friend mode", 1200);
+      break;
+    case INPUT_LONG_PRESS:
+      if (mode == MODE_DESTINATION) saveHere();
+      break;
+  }
+}
+
+// ---------------- 시리얼 명령 ----------------
+
+static void printSummary() {
+  double lat = 0, lon = 0;
+  if (gnss::hasFix()) gnss::position(lat, lon);
+  Serial.printf("[sum] mode=%s dest=%s peer=%02X peers=%u\n", mode == MODE_DESTINATION ? "dest" : "party",
+                dest::at(destIdx).name, peerId, static_cast<unsigned>(peers.count()));
+  Serial.printf("[sum] gps fix=%d sats=%u pos=%.7f,%.7f bytes=%lu\n", gnss::hasFix(), gnss::satellites(), lat, lon,
+                gnss::bytesReceived());
+  Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f\n", imu::ok(), imu::accuracy(),
+                imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value());
+  Serial.printf("[sum] lora=%s fem=%s self=%02X  beacon threshold=%d bat=%u%%\n", loraOk ? "ok" : "FAIL",
+                loralink::femName(), selfId, beacons::threshold(), batteryPercent());
+  Serial.printf("[sum] panel frames=%lu crc_err=%lu\n", panelParser.frames(), panelParser.crcErrors());
+}
+
+static void handleCommand(const String &cmd) {
+  if (cmd == "n") {
+    if (!imu::ok()) {
+      Serial.println("[imu] !! 센서 응답 없음, 보정 취소");
+      return;
+    }
+    if (imu::accuracy() < 2) Serial.println("[imu] 경고: 자력계 보정 정확도가 낮음. 8자로 돌린 뒤 다시 하는 게 좋음");
+    // 지금 기기 정면이 진북 → 자북 heading 은 -편각 이어야 함
+    float offset = static_cast<float>(wrap180(-DECLINATION_DEG - imu::rawHeadingDeg()));
+    imu::setMountOffset(offset);
+    dest::saveHeadingOffset(offset);
+    headingFilter.reset();
+    Serial.printf("[imu] mount offset saved: %.1f deg\n", offset);
+  } else if (cmd == "b") {
+    static bool on = false;
+    on = !on;
+    beacons::setLogging(on);
+    Serial.printf("[ble] logging %s\n", on ? "on" : "off");
+  } else if (cmd.startsWith("t")) {
+    int v = cmd.substring(1).toInt();
+    if (v < -20 && v > -110) {
+      beacons::setThreshold(v);
+      Serial.printf("[ble] threshold = %d dBm\n", v);
+    }
+  } else if (cmd == "p") {
+    dest::print();
+  } else if (cmd == "c") {
+    dest::clearCoords();
+    Serial.println("[dest] all coordinates cleared");
+  } else if (cmd == "s") {
+    printSummary();
+  } else if (cmd.length()) {
+    Serial.println("commands: n b t-60 p c s");
+  }
+}
+
+static void pollSerialCommands() {
+  static String line;
+  while (Serial.available()) {
+    char c = static_cast<char>(Serial.read());
+    if (c == '\n' || c == '\r') {
+      line.trim();
+      handleCommand(line);
+      line = "";
+    } else if (line.length() < 32) {
+      line += c;
+    }
+  }
+}
+
+// ---------------- 부팅 ----------------
+
+static void printBoardInfo() {
+  uint32_t psram = ESP.getPsramSize();
+  Serial.printf("[board] chip=%s rev=%d flash=%luMB psram=%luKB\n", ESP.getChipModel(), ESP.getChipRevision(),
+                ESP.getFlashChipSize() / (1024 * 1024), psram / 1024);
+  if (psram >= 1024 * 1024 && psram <= 4 * 1024 * 1024) {
+    Serial.println("[board] OK: Heltec V4 (S3R2). pins.h 핀 배치가 맞음");
+  } else {
+    Serial.println("[board] !! PSRAM 이 2MB 가 아님 -> V4-R8 일 가능성. pins.h 의 Vext/GNSS 핀을 바꿔야 함");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);  // USB 가 꽂혀 있지만 모니터를 안 열었을 때 출력 대기로 루프가 멈추지 않게
+  panel.begin(115200, SERIAL_8N1, PIN_PANEL_RX, PIN_PANEL_TX);
+  pinMode(PIN_LED, OUTPUT);
+  analogReadResolution(12);
+  delay(1500);  // USB 시리얼 모니터가 붙을 시간
+
+  Serial.printf("[guidy] heltec boot, protocol v%u\n", PROTOCOL_VERSION);
+  printBoardInfo();
+
+  selfId = static_cast<uint8_t>(ESP.getEfuseMac() >> 40);  // MAC 마지막 바이트
+  if (selfId == 0) selfId = 1;
+
+  dest::begin();
+  float off;
+  if (dest::loadHeadingOffset(off)) {
+    imu::setMountOffset(off);
+    Serial.printf("[imu] mount offset loaded: %.1f\n", off);
+  }
+
+  gnss::begin();
+  imu::begin();
+  beacons::begin();
+  loraOk = loralink::begin(GUIDY_GROUP_ID, selfId);
+  sendName();
+}
+
+void loop() {
+  const uint32_t now = millis();
+
+  gnss::poll();
+  bool freshHeading = imu::poll();
+  beacons::poll(now);
+  pollSerialCommands();
+
+  // 필터는 새 샘플이 들어왔을 때만 갱신 (루프마다 갱신하면 필터 효과가 사라짐)
+  if (freshHeading) headingFilter.update(static_cast<float>(trueHeading(imu::magneticHeadingDeg(), DECLINATION_DEG)));
+
+  // LoRa: 내 위치 송신 + 일행 수신
+  PeerPacket mine{};
+  if (gnss::hasFix()) {
+    double lat, lon;
+    gnss::position(lat, lon);
+    mine.latE7 = static_cast<int32_t>(lat * 1e7);
+    mine.lonE7 = static_cast<int32_t>(lon * 1e7);
+    mine.flags |= PEER_FLAG_GPS_FIX;
+  }
+  mine.battery = batteryPercent();
+  PeerPacket rx;
+  int16_t rssi;
+  if (loralink::poll(now, mine, rx, rssi)) {
+    bool isNew = peers.find(rx.deviceId) == nullptr;
+    peers.upsert(rx, rssi, now);
+    Serial.printf("[lora] rx from %02X seq=%u fix=%d rssi=%d\n", rx.deviceId, rx.seq, rx.flags & PEER_FLAG_GPS_FIX,
+                  rssi);
+    if (!peerId) peerId = rx.deviceId;
+    if (isNew && mode == MODE_PARTY) sendName();
+  }
+
+  // CrowPanel 입력
+  while (panel.available()) {
+    if (panelParser.feed(static_cast<uint8_t>(panel.read()))) handlePanelFrame();
+    while (panelParser.poll()) handlePanelFrame();
+  }
+
+  // CrowPanel 출력
+  static uint32_t lastNav = 0, lastStatus = 0;
+  if (now - lastNav >= NAV_PERIOD_MS) {
+    lastNav = now;
+    sendNav(now);
+  }
+  if (now - lastStatus >= STATUS_PERIOD_MS) {
+    lastStatus = now;
+    sendStatus();
+    digitalWrite(PIN_LED, !digitalRead(PIN_LED));
+  }
+  if (static_cast<int32_t>(now - lastNameAt) >= static_cast<int32_t>(NAME_PERIOD_MS) ||
+      (noticeUntil && now >= noticeUntil)) {
+    if (now >= noticeUntil) noticeUntil = 0;
+    sendName();
+  }
+}

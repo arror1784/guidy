@@ -1,0 +1,49 @@
+#pragma once
+// Heltec 쪽 하드웨어 모듈 인터페이스
+#include <Arduino.h>
+
+#include "guidy_peer.h"
+
+// ---------- BNO085 (방향) ----------
+namespace imu {
+bool begin();
+bool poll();              // 새 방향 샘플이 들어왔으면 true
+bool ok();                // 센서가 응답 중
+float rawHeadingDeg();    // 장착 보정 전, 자북 기준
+float magneticHeadingDeg();  // 장착 보정 후, 자북 기준
+uint8_t accuracy();       // 0(미보정) ~ 3(높음)
+void setMountOffset(float deg);
+float mountOffset();
+}  // namespace imu
+
+// ---------- GNSS (L76K) ----------
+namespace gnss {
+void begin();
+void poll();
+bool hasFix();
+void position(double &lat, double &lon);  // 멈춰 있을 땐 최근 평균
+uint8_t satellites();
+uint8_t fixType();  // 0 없음, 1 2D, 2 3D(추정)
+uint32_t bytesReceived();
+}  // namespace gnss
+
+// ---------- BLE 비콘 스캔 ----------
+namespace beacons {
+constexpr uint8_t kMaxBeaconId = 8;
+void begin();
+void poll(uint32_t now);  // 수신 버퍼 비우고 도착 판정 갱신
+bool arrived(uint8_t beaconId, uint32_t now);
+bool hasSignal(uint8_t beaconId, uint32_t now);
+float rssi(uint8_t beaconId);
+void setThreshold(int dbm);
+int threshold();
+void setLogging(bool on);  // 받은 광고를 시리얼에 출력 (RSSI 기준값 측정용)
+}  // namespace beacons
+
+// ---------- LoRa 일행 링크 ----------
+namespace loralink {
+bool begin(uint8_t groupId, uint8_t deviceId);
+// 주기적으로 내 위치를 송신하고 수신 패킷을 처리. 받은 패킷이 있으면 true.
+bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &received, int16_t &rssi);
+const char *femName();
+}  // namespace loralink

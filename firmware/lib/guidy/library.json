@@ -1,0 +1,10 @@
+{
+  "name": "guidy",
+  "version": "0.1.0",
+  "description": "Guidy 공용 코드: Heltec<->CrowPanel UART 프로토콜, 항법 계산, LoRa 일행 패킷",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "flags": "-std=gnu++17"
+  }
+}

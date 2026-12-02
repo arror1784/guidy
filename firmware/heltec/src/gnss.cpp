@@ -1,0 +1,72 @@
+#include <TinyGPSPlus.h>
+
+#include "guidy_gps_avg.h"
+#include "pins.h"
+#include "sensors.h"
+
+#ifndef GNSS_ECHO
+#define GNSS_ECHO 0  // 1 이면 NMEA 원문을 USB 시리얼로 출력
+#endif
+
+namespace gnss {
+
+static HardwareSerial port(1);
+static TinyGPSPlus gps;
+static guidy::GpsAverager<8> avg;
+static uint32_t bytes = 0;
+
+void begin() {
+  pinMode(PIN_GNSS_EN, OUTPUT);
+  digitalWrite(PIN_GNSS_EN, LOW);  // VGNSS 켜기
+  pinMode(PIN_GNSS_WAKE, OUTPUT);
+  digitalWrite(PIN_GNSS_WAKE, HIGH);
+  pinMode(PIN_GNSS_RST, OUTPUT);
+  digitalWrite(PIN_GNSS_RST, HIGH);
+  port.begin(GNSS_BAUD, SERIAL_8N1, PIN_GNSS_RX, PIN_GNSS_TX);
+}
+
+bool hasFix();
+static bool hadFix = false;
+
+void poll() {
+  while (port.available()) {
+    char c = static_cast<char>(port.read());
+    bytes++;
+#if GNSS_ECHO
+    Serial.write(c);
+#endif
+    gps.encode(c);
+  }
+  if (gps.location.isUpdated() && gps.location.isValid()) {
+    // 걸을 때(약 2km/h 이상)는 평균을 쓰면 위치가 뒤처지므로 최신 값만 씀
+    bool moving = gps.speed.isValid() && gps.speed.kmph() > 2.0;
+    if (moving) avg.clear();
+    avg.add(gps.location.lat(), gps.location.lng());
+  }
+  // 위치를 잃었다가 다시 잡으면 옛 위치와 섞이지 않게 평균을 비움
+  bool fix = hasFix();
+  if (hadFix && !fix) avg.clear();
+  hadFix = fix;
+}
+
+bool hasFix() { return gps.location.isValid() && gps.location.age() < 3000; }
+
+void position(double &lat, double &lon) {
+  if (avg.ready()) {
+    avg.get(lat, lon);
+  } else {
+    lat = gps.location.lat();
+    lon = gps.location.lng();
+  }
+}
+
+uint8_t satellites() { return gps.satellites.isValid() ? static_cast<uint8_t>(gps.satellites.value()) : 0; }
+
+uint8_t fixType() {
+  if (!hasFix()) return 0;
+  return satellites() >= 4 ? 2 : 1;
+}
+
+uint32_t bytesReceived() { return bytes; }
+
+}  // namespace gnss
