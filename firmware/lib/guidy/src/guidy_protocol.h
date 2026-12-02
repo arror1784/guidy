@@ -15,7 +15,8 @@
 
 namespace guidy {
 
-constexpr uint8_t PROTOCOL_VERSION = 2;  // v2: StatusPayload 에 비콘 디버그 필드 추가
+constexpr uint8_t PROTOCOL_VERSION = 3;  // v3: 목적지 목록(LIST_ITEM)·선택·관리자 메시지, 이름 32바이트
+// v2: StatusPayload 에 비콘 디버그 필드 추가. StatusPayload 는 8바이트로 고정 (버전이 달라도 버전 바이트는 읽히도록)
 constexpr uint8_t kSof0 = 0xAA;
 constexpr uint8_t kSof1 = 0x55;
 constexpr size_t kMaxPayload = 64;
@@ -28,9 +29,12 @@ enum MsgType : uint8_t {
   MSG_PEERS = 0x02,
   MSG_STATUS = 0x03,
   MSG_NAME = 0x04,
+  MSG_LIST_ITEM = 0x05,  // 목적지 목록 한 항목. Heltec 이 5초마다 전체 재방송 + LIST_REQ 에 응답
   // CrowPanel -> Heltec
-  MSG_INPUT = 0x81,
-  MSG_SELECT = 0x82,
+  MSG_INPUT = 0x81,      // 디버그용 (화면 흐름은 CrowPanel 이 처리)
+  MSG_SELECT = 0x82,     // 안내 대상 지정 (목적지 숫자 id 또는 일행 device id)
+  MSG_LIST_REQ = 0x83,   // 목록 다시 보내 달라
+  MSG_ADMIN = 0x84,      // 관리자 동작 (위치 저장, GPS 전환)
 };
 
 enum Mode : uint8_t {
@@ -51,7 +55,13 @@ enum InputEvent : uint8_t {
   INPUT_ROTATE_CCW = 2,
   INPUT_SHORT_PRESS = 3,
   INPUT_LONG_PRESS = 4,       // 0.8~3초 누르고 뗌
-  INPUT_VERY_LONG_PRESS = 5,  // 3초 이상 누름 (실제/가상 GPS 전환)
+  INPUT_VERY_LONG_PRESS = 5,  // 3초 이상 누름 (관리자: 실제/가상 GPS 전환)
+  INPUT_TAP = 6,              // 화면 터치 (짧게 누르기와 같은 동작)
+};
+
+enum AdminAction : uint8_t {
+  ADMIN_SAVE_HERE = 1,   // 지금 위치를 targetId 목적지 좌표로 저장
+  ADMIN_TOGGLE_SIM = 2,  // 실제 GPS <-> 가상 GPS
 };
 
 #pragma pack(push, 1)
@@ -93,10 +103,29 @@ enum DebugFlags : uint8_t {
   DEBUG_SHOW_BEACON = 1 << 0,  // CrowPanel 에 비콘 RSSI 표시
 };
 
-constexpr size_t kMaxName = 24;
-struct NamePayload {       // MSG_NAME, 목적지 선택 시
+constexpr size_t kMaxName = 32;
+struct NamePayload {       // MSG_NAME, 안내 중인 대상 이름 (알림 문구도 여기로)
   uint8_t id;
-  char name[kMaxName];     // UTF-8, NUL 종료 (24바이트면 한글 7자 정도)
+  char name[kMaxName];     // UTF-8, NUL 종료 (한글 10자)
+};
+
+constexpr size_t kMaxListItems = 8;
+struct ListItemPayload {   // MSG_LIST_ITEM
+  uint8_t index;           // 0 .. count-1
+  uint8_t count;           // 목록 전체 항목 수 (친구 찾기 제외)
+  uint8_t id;              // 전선 위 고정 숫자 id (MSG_SELECT / NavPayload.targetId 에 씀)
+  uint8_t icon;            // guidy::Icon
+  uint8_t beaconId;        // 0 = 비콘 없음
+  char name[kMaxName];     // UTF-8 한글 이름
+};
+
+struct ListReqPayload {    // MSG_LIST_REQ
+  uint8_t reserved;
+};
+
+struct AdminPayload {      // MSG_ADMIN
+  uint8_t action;          // AdminAction
+  uint8_t targetId;        // ADMIN_SAVE_HERE 대상 목적지 id
 };
 
 struct InputPayload {      // MSG_INPUT
@@ -104,8 +133,8 @@ struct InputPayload {      // MSG_INPUT
 };
 
 struct SelectPayload {     // MSG_SELECT
-  uint8_t mode;
-  uint8_t targetId;
+  uint8_t mode;            // MODE_DESTINATION / MODE_PARTY
+  uint8_t targetId;        // 목적지 숫자 id 또는 일행 device id
 };
 #pragma pack(pop)
 
@@ -114,6 +143,8 @@ static_assert(sizeof(StatusPayload) == 8, "StatusPayload layout");
 static_assert(sizeof(PeerEntry) == 6, "PeerEntry layout");
 static_assert(sizeof(PeersPayload) <= kMaxPayload, "PeersPayload too big");
 static_assert(sizeof(NamePayload) <= kMaxPayload, "NamePayload too big");
+static_assert(sizeof(ListItemPayload) == 37, "ListItemPayload layout");
+static_assert(sizeof(AdminPayload) == 2, "AdminPayload layout");
 
 // 프레임을 out 에 만들고 길이를 돌려줌. 공간이 모자라거나 payload 가 너무 크면 0.
 inline size_t encodeFrame(uint8_t type, const uint8_t *payload, size_t len, uint8_t *out, size_t outCap) {
