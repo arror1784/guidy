@@ -14,6 +14,7 @@ static HardwareSerial port(1);
 static TinyGPSPlus gps;
 static guidy::GpsAverager<8> avg;
 static uint32_t bytes = 0;
+static bool echo = GNSS_ECHO;
 // GSV 문장의 '보이는 위성 수' 필드 (fix 전에도 하늘이 보이는지 알 수 있음). 시스템별(GP/GL/GB...) 최근 값 합산
 static TinyGPSCustom gpsInView(gps, "GPGSV", 3);
 static TinyGPSCustom bdsInView(gps, "BDGSV", 3);
@@ -37,9 +38,7 @@ void poll() {
   while (port.available()) {
     char c = static_cast<char>(port.read());
     bytes++;
-#if GNSS_ECHO
-    Serial.write(c);
-#endif
+    if (echo) Serial.write(c);
     gps.encode(c);
   }
   if (gps.location.isUpdated() && gps.location.isValid()) {
@@ -73,6 +72,7 @@ uint8_t fixType() {
 }
 
 uint32_t bytesReceived() { return bytes; }
+void setEcho(bool on) { echo = on; }
 uint32_t sentencesOk() { return gps.passedChecksum(); }
 uint32_t sentencesFailed() { return gps.failedChecksum(); }
 uint32_t satellitesInView() {

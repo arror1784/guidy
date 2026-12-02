@@ -34,6 +34,12 @@ constexpr uint16_t LORA_PREAMBLE = 8;
 constexpr int8_t LORA_TARGET_DBM = 12;
 constexpr uint32_t PEER_TX_INTERVAL_MS = 5000;
 constexpr uint32_t PEER_TX_JITTER_MS = 1000;
+// 송신 전 채널 감지(CAD). V4.3 보드는 수신 앞단 증폭기(LNA +23dB) 때문에 기본 감도로는 잡음을 신호로 오인해서
+// 항상 "사용 중"이 나옴 (실물 2026-12-02: 55번 중 55번) → 검출 기준(detPeak)을 올리고,
+// 그래도 연속으로 막히면 그냥 송신 (영원히 못 보내는 일 방지)
+constexpr uint8_t LORA_CAD_DET_PEAK = 30;  // SX1262 SF9 권장값은 약 23. 클수록 둔감
+constexpr uint8_t LORA_CAD_DET_MIN = 10;
+constexpr uint8_t LORA_CAD_MAX_BUSY = 3;
 
 // --- CrowPanel 갱신 주기 ---
 constexpr uint32_t NAV_PERIOD_MS = 66;  // 약 15Hz

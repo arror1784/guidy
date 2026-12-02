@@ -11,6 +11,7 @@
 //   n      : 기기 정면을 진북으로 향한 채 입력 → 나침반 장착 보정 저장
 //   b      : 비콘 RSSI 로그 켜기/끄기 (도착 기준값 측정용)
 //   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (저장됨)
+//   g      : GPS NMEA 원문 출력 켜기/끄기
 //   ta     : 비콘을 '도착 경계' 위치에 두고 입력 → 5초 측정해서 그 자리를 경계로 기준값 자동 설정 (저장됨)
 //   p      : 목적지 목록·좌표 출력
 //   c      : 저장한 목적지 좌표 전부 지우기
@@ -243,6 +244,7 @@ static void printSummary() {
                 static_cast<unsigned long>(imu::recoveries()));
   Serial.printf("[sum] lora=%s fem=%s self=%02X  beacon threshold=%d bat=%u%%\n", loraOk ? "ok" : "FAIL",
                 loralink::femName(), selfId, beacons::threshold(), batteryPercent());
+  loralink::printStats(millis());
   Serial.printf("[sum] panel frames=%lu crc_err=%lu\n", panelParser.frames(), panelParser.crcErrors());
 }
 
@@ -280,6 +282,11 @@ static void handleCommand(const String &cmd) {
     on = !on;
     beacons::setLogging(on);
     Serial.printf("[ble] logging %s\n", on ? "on" : "off");
+  } else if (cmd == "g") {
+    static bool on = false;
+    on = !on;
+    gnss::setEcho(on);
+    Serial.printf("[gps] NMEA echo %s\n", on ? "on" : "off");
   } else if (cmd == "ta") {
     calibrateBeaconThreshold();
   } else if (cmd.startsWith("t")) {
@@ -348,7 +355,7 @@ static void handleCommand(const String &cmd) {
       if (!swapped) Serial.println("[i2c] 바꿔서도 없음 -> 전원(VIN 3.3V)/GND/납땜/PS0·PS1(I2C 모드) 확인");
     }
   } else if (cmd.length()) {
-    Serial.println("commands: n b t-60 ta p c s i r h90");
+    Serial.println("commands: n b t-60 ta g p c s i r h90");
   }
 }
 

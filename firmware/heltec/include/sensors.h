@@ -30,7 +30,8 @@ uint8_t fixType();  // 0 없음, 1 2D, 2 3D(추정)
 uint32_t bytesReceived();
 uint32_t sentencesOk();      // 체크섬 통과한 NMEA 문장 수 (0 이면 모듈/배선/보레이트 문제)
 uint32_t sentencesFailed();
-uint32_t satellitesInView();  // GSV 기준 하늘에 보이는 위성 수 (fix 전에도 나옴)
+uint32_t satellitesInView();
+void setEcho(bool on);  // NMEA 원문을 USB 시리얼로 출력 (시리얼 'g')  // GSV 기준 하늘에 보이는 위성 수 (fix 전에도 나옴)
 }  // namespace gnss
 
 // ---------- BLE 비콘 스캔 ----------
@@ -53,4 +54,5 @@ bool begin(uint8_t groupId, uint8_t deviceId);
 bool poll(uint32_t now, const guidy::PeerPacket &mine, guidy::PeerPacket &received, int16_t &rssi);
 const char *femName();
 bool txEnabled();
+void printStats(uint32_t now);
 }  // namespace loralink
