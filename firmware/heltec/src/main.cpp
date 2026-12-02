@@ -2,10 +2,8 @@
 //
 // 하는 일: BNO085 방향 + GNSS 위치 + BLE 비콘 도착 판정 + LoRa 일행 위치 → CrowPanel 로 화살표 정보 송신
 //
-// CrowPanel 링/버튼 조작
-//   링 돌리기    : 목적지(또는 일행) 바꾸기
-//   짧게 누르기  : 목적지 모드 <-> 일행 모드
-//   길게 누르기  : (목적지 모드) 지금 GPS 위치를 선택한 목적지 좌표로 저장
+// 화면 흐름(선택·안내·도착)은 CrowPanel 이 결정. Heltec 은 목적지 목록(5초마다)·현재 안내 상태·NAV·STATUS·일행 목록을 보내고
+// CrowPanel 의 MSG_SELECT(안내 대상 / MODE_IDLE), MSG_LIST_REQ, MSG_ADMIN(여기 저장 / GPS 전환)을 처리함.
 //
 // USB 시리얼 명령 (pio device monitor 에서 입력 후 Enter)
 //   n      : 기기 정면을 진북으로 향한 채 입력 → 나침반 장착 보정 저장
@@ -145,7 +143,7 @@ static const PeerTable::Entry *selectedPeer() { return peerId ? peers.find(peerI
 // CrowPanel 에 짧은 알림을 한 번 띄움 (MSG_NAME = 알림 문구)
 static void showNotice(const char *text, uint32_t) {
   NamePayload np{};
-  snprintf(np.name, sizeof(np.name), "%s", text);
+  copyUtf8(np.name, sizeof(np.name), text);
   sendMessage(MSG_NAME, np);
   Serial.printf("[notice] %s\n", text);
 }

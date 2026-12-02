@@ -33,7 +33,8 @@ static constexpr uint32_t kVeryLongPressMs = 3000;
 static uint32_t lastFrameAt = 0;
 static NavPayload lastNav = {};
 static ui::Status status = {false, false, 0, 3, false, 255};
-static bool demoMode = false;  // 시리얼 demo 명령으로 켬 (연결 끊김 표시를 숨김)
+static bool demoMode = false;
+static bool ignoreUntilRelease = false;  // 부팅 때 누르고 있던 버튼  // 시리얼 demo 명령으로 켬 (연결 끊김 표시를 숨김)
 
 // ---------------- 송신 ----------------
 
@@ -154,7 +155,7 @@ static void handleFrame() {
       NamePayload np{};
       if (!parser.payloadAs(np)) return;
       np.name[kMaxName - 1] = '\0';
-      if (np.name[0]) ui::showToast(np.name, 2000);
+      if (np.name[0]) ui::showToast(np.name, 2000);  // 이름은 copyUtf8 로 보내므로 글자 경계에서 끝남
       break;
     }
     case MSG_LIST_ITEM: {
@@ -187,7 +188,13 @@ static void pollLink() {
     if (parser.feed(static_cast<uint8_t>(heltecLink.read()))) handleFrame();
     while (parser.poll()) handleFrame();
   }
-  status.linkUp = demoMode || (lastFrameAt != 0 && millis() - lastFrameAt < kLinkTimeoutMs);
+  bool up = lastFrameAt != 0 && millis() - lastFrameAt < kLinkTimeoutMs;
+  // 연결이 끊겼다 돌아오면(Heltec 재부팅 등) 안내 중인 대상을 한 번 다시 알려 줌 → Heltec 의 '안내 중' 상태 복구
+  static bool wasUp = false;
+  if (up && !wasUp && (flow.screen() == SCREEN_GUIDE || flow.screen() == SCREEN_ARRIVED))
+    apply(ACT_SEND_SELECT);
+  wasUp = up;
+  status.linkUp = demoMode || up;
   status.admin = flow.admin();
   ui::setStatus(status);
 }
@@ -213,6 +220,12 @@ static void pollInput() {
   static bool veryLongSent = false;
   static uint32_t pressedAt = 0;
   bool pressed = board::buttonPressed();
+  // 관리자 모드로 켜려고 누르고 있던 버튼은 한 번 뗄 때까지 무시 (안 그러면 뗄 때 '여기 저장'·GPS 전환이 실행됨)
+  if (ignoreUntilRelease) {
+    if (!pressed) ignoreUntilRelease = false;
+    wasPressed = false;
+    return;
+  }
   uint32_t held = now - pressedAt;
   if (pressed && !wasPressed) {
     pressedAt = now;
@@ -305,6 +318,7 @@ void setup() {
     delay(10);
   }
 
+  ignoreUntilRelease = admin;
   ui::create();
   heltecLink.begin(115200, SERIAL_8N1, board::PIN_LINK_RX, board::PIN_LINK_TX);
   flow.begin(millis(), admin);

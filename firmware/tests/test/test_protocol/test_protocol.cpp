@@ -206,6 +206,17 @@ void test_zero_length_payload() {
   TEST_ASSERT_EQUAL(0, p.length());
 }
 
+void test_copy_utf8_cuts_on_char_boundary() {
+  char buf[8];
+  // "가나다" = 9바이트 → 8바이트 버퍼(7자 + NUL)에 "가나"(6바이트)만
+  TEST_ASSERT_TRUE(copyUtf8(buf, sizeof(buf), "가나다"));
+  TEST_ASSERT_EQUAL_STRING("가나", buf);
+  TEST_ASSERT_FALSE(copyUtf8(buf, sizeof(buf), "abc"));
+  TEST_ASSERT_EQUAL_STRING("abc", buf);
+  TEST_ASSERT_TRUE(copyUtf8(buf, 4, "abcdef"));
+  TEST_ASSERT_EQUAL_STRING("abc", buf);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_crc8_known_vector);
@@ -221,5 +232,6 @@ int main(int, char **) {
   RUN_TEST(test_fake_header_swallowing_two_frames_recovers_both);
   RUN_TEST(test_random_noise_never_crashes_and_real_frame_survives);
   RUN_TEST(test_zero_length_payload);
+  RUN_TEST(test_copy_utf8_cuts_on_char_boundary);
   return UNITY_END();
 }

@@ -78,14 +78,18 @@ bool loadJson() {
         return false;
       }
     }
-    if (strlen(name) >= sizeof(tmp[n].name)) Serial.printf("[dest] 이름이 길어서 잘림: %s\n", name);
+    int beacon = o["beacon"] | 0;
+    if (beacon < 0 || beacon > 255) {
+      Serial.printf("[dest] !! %s: beacon 은 0~255 → 내장 목록 사용\n", key);
+      return false;
+    }
     Destination &d = tmp[n++];
     d = {};
     d.id = static_cast<uint8_t>(id);
     snprintf(d.key, sizeof(d.key), "%s", key);
-    snprintf(d.name, sizeof(d.name), "%s", name);
+    if (guidy::copyUtf8(d.name, sizeof(d.name), name)) Serial.printf("[dest] 이름이 길어서 잘림: %s\n", d.name);
     d.icon = guidy::iconFromKey(o["icon"] | "pin");
-    d.beaconId = static_cast<uint8_t>(o["beacon"] | 0);
+    d.beaconId = static_cast<uint8_t>(beacon);
     if (o["lat"].is<double>() && o["lon"].is<double>()) {
       d.hasCoord = true;
       d.lat = o["lat"];

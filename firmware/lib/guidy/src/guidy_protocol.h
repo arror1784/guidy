@@ -155,6 +155,21 @@ static_assert(sizeof(ListItemPayload) == 37, "ListItemPayload layout");
 static_assert(sizeof(AdminPayload) == 2, "AdminPayload layout");
 static_assert(sizeof(CurrentPayload) == 3, "CurrentPayload layout");
 
+// UTF-8 문자열을 cap 바이트 버퍼에 복사. 한글(3바이트)이 중간에 잘리지 않도록 글자 경계에서 자름.
+// 잘렸으면 true
+inline bool copyUtf8(char *dst, size_t cap, const char *src) {
+  if (cap == 0) return false;
+  size_t n = strlen(src);
+  bool cut = n >= cap;
+  if (cut) {
+    n = cap - 1;
+    while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) n--;  // 이어지는 바이트면 뒤로
+  }
+  memcpy(dst, src, n);
+  dst[n] = '\0';
+  return cut;
+}
+
 // 프레임을 out 에 만들고 길이를 돌려줌. 공간이 모자라거나 payload 가 너무 크면 0.
 inline size_t encodeFrame(uint8_t type, const uint8_t *payload, size_t len, uint8_t *out, size_t outCap) {
   if (len > kMaxPayload || outCap < len + kFrameOverhead) return 0;
