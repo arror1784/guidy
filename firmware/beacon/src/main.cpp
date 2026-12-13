@@ -16,6 +16,8 @@ static constexpr uint16_t kAdvMaxInterval = 320;
 static constexpr int kTxPowerDbm = 0;
 
 void setup() {
+  // 전력 절약: 기본 160MHz → 80MHz (BLE 가 동작하는 최저 클럭). 광고 간격·출력은 그대로라 도착 판정 기준값 영향 없음
+  setCpuFrequencyMhz(80);
   Serial.begin(115200);
 
   char name[16];
@@ -38,7 +40,7 @@ void setup() {
   advertising->setMaxInterval(kAdvMaxInterval);
   advertising->start();
 
-  Serial.printf("[beacon] %s advertising, tx=%d dBm\n", name, kTxPowerDbm);
+  Serial.printf("[beacon] %s advertising, tx=%d dBm, cpu=%luMHz\n", name, kTxPowerDbm, (unsigned long)getCpuFrequencyMhz());
 }
 
 void loop() {
