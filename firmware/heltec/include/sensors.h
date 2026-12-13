@@ -17,6 +17,7 @@ float mountOffset();
 uint32_t recoveries();     // 자동 복구 횟수 (배선 접촉 불량 진단용)
 bool isVirtual();          // 가상 IMU 빌드인지
 void setVirtualHeading(float deg);  // 가상 IMU 방향 지정 (실제 센서 빌드에선 무시)
+bool saveCalibration();    // 지금 보정값(DCD)을 BNO085 내부 플래시에 저장 → 다음 부팅 때 바로 씀
 }  // namespace imu
 
 // ---------- GNSS (L76K) ----------
@@ -42,8 +43,10 @@ void poll(uint32_t now);  // 수신 버퍼 비우고 도착 판정 갱신
 bool arrived(uint8_t beaconId, uint32_t now);
 bool hasSignal(uint8_t beaconId, uint32_t now);
 float rssi(uint8_t beaconId);
-void setThreshold(int dbm);
-int threshold();
+void setThreshold(int dbm);                    // 전체 기본값 (목적지별 보정값도 지움)
+int threshold();                               // 전체 기본값
+void setThreshold(uint8_t beaconId, int dbm);  // 비콘 하나만 (목적지별 보정값)
+int threshold(uint8_t beaconId);
 void setLogging(bool on);  // 받은 광고를 시리얼에 출력 (RSSI 기준값 측정용)
 }  // namespace beacons
 

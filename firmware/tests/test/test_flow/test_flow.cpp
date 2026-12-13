@@ -27,6 +27,7 @@ static void loadList(ScreenFlow &f, uint32_t now) {
   f.onListItem(item(0, 3, 10, "와일드스톰", 1), now);
   f.onListItem(item(1, 3, 11, "후룸라이드", 2), now);
   f.onListItem(item(2, 3, 12, "슈퍼바이킹", 3), now);
+  f.onStatus(3, now);  // 나침반 정확도 3 (깨우기 필요 없음)
 }
 
 static NavPayload nav(uint8_t mode, uint8_t target, bool arrived) {
@@ -35,6 +36,14 @@ static NavPayload nav(uint8_t mode, uint8_t target, bool arrived) {
   n.targetId = target;
   n.flags = arrived ? NAV_FLAG_ARRIVED : 0;
   return n;
+}
+
+static CurrentPayload current(uint8_t mode, uint8_t id, bool active) {
+  CurrentPayload c{};
+  c.mode = mode;
+  c.targetId = id;
+  c.active = active ? 1 : 0;
+  return c;
 }
 
 static ScreenFlow readyAtSelect(bool admin = false) {
@@ -55,10 +64,11 @@ static ScreenFlow guidingFirst() {
 void test_start_goes_to_select_when_list_complete() {
   ScreenFlow f;
   f.begin(0, false);
+  f.onStatus(3, 5);
   TEST_ASSERT_EQUAL(SCREEN_START, f.screen());
   f.onListItem(item(0, 2, 1, "A"), 10);
   TEST_ASSERT_EQUAL(SCREEN_START, f.screen());  // 아직 반만 받음
-  uint8_t a = f.onListItem(item(1, 2, 2, "B"), 20);
+  uint16_t a = f.onListItem(item(1, 2, 2, "B"), 20);
   TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
   TEST_ASSERT_TRUE(a & ACT_SCREEN_CHANGED);
   TEST_ASSERT_TRUE(f.listComplete());
@@ -96,7 +106,7 @@ void test_ring_cycles_items_including_friends() {
   TEST_ASSERT_TRUE(f.cursorIsFriends());
   f.onInput(INPUT_ROTATE_CW, 210);
   TEST_ASSERT_EQUAL(0, f.cursor());
-  uint8_t a = f.onInput(INPUT_ROTATE_CW, 220);
+  uint16_t a = f.onInput(INPUT_ROTATE_CW, 220);
   TEST_ASSERT_EQUAL(1, f.cursor());
   TEST_ASSERT_TRUE(a & ACT_CURSOR_CHANGED);
   TEST_ASSERT_EQUAL_STRING("후룸라이드", f.item(1)->name);
@@ -105,7 +115,7 @@ void test_ring_cycles_items_including_friends() {
 void test_confirm_sends_select_and_enters_guide() {
   ScreenFlow f = readyAtSelect();
   f.onInput(INPUT_ROTATE_CW, 200);
-  uint8_t a = f.onInput(INPUT_TAP, 210);  // 터치도 확정
+  uint16_t a = f.onInput(INPUT_TAP, 210);  // 터치도 확정
   TEST_ASSERT_TRUE(a & ACT_SEND_SELECT);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
   TEST_ASSERT_EQUAL(MODE_DESTINATION, f.selectedMode());
@@ -126,7 +136,7 @@ void test_arrival_requires_matching_target() {
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
   f.onNav(nav(MODE_DESTINATION, 10, false), 310);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
-  uint8_t a = f.onNav(nav(MODE_DESTINATION, 10, true), 320);
+  uint16_t a = f.onNav(nav(MODE_DESTINATION, 10, true), 320);
   TEST_ASSERT_EQUAL(SCREEN_ARRIVED, f.screen());
   TEST_ASSERT_TRUE(a & ACT_SCREEN_CHANGED);
 }
@@ -179,7 +189,7 @@ void test_arrived_press_goes_to_select_with_next_item() {
 void test_target_mismatch_resends_select_throttled() {
   ScreenFlow f = guidingFirst();
   // Heltec 재부팅: 기본 대상(0번이 아닌 다른 id)으로 안내 중
-  uint8_t a = f.onNav(nav(MODE_DESTINATION, 99, false), 1300);
+  uint16_t a = f.onNav(nav(MODE_DESTINATION, 99, false), 1300);
   TEST_ASSERT_TRUE(a & ACT_SEND_SELECT);
   a = f.onNav(nav(MODE_DESTINATION, 99, false), 1400);
   TEST_ASSERT_FALSE(a & ACT_SEND_SELECT);  // 1초 안에는 다시 안 보냄
@@ -221,7 +231,7 @@ void test_friends_list_cycles_and_selects_peer() {
   TEST_ASSERT_EQUAL(SCREEN_FRIENDS, f.screen());
   TEST_ASSERT_EQUAL(3, f.friendItemCount());  // 2명 + 뒤로
   f.onInput(INPUT_ROTATE_CW, 220);
-  uint8_t a = f.onInput(INPUT_SHORT_PRESS, 230);
+  uint16_t a = f.onInput(INPUT_SHORT_PRESS, 230);
   TEST_ASSERT_TRUE(a & ACT_SEND_SELECT);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
   TEST_ASSERT_EQUAL(MODE_PARTY, f.selectedMode());
@@ -247,30 +257,188 @@ void test_friends_empty_back_item_returns_to_select() {
 
 void test_visitor_long_press_acts_as_short_and_no_admin_action() {
   ScreenFlow f = readyAtSelect(false);
-  uint8_t a = f.onInput(INPUT_VERY_LONG_PRESS, 200);
-  TEST_ASSERT_EQUAL(0, a & (ACT_ADMIN_SAVE | ACT_ADMIN_TOGGLE_SIM));
+  uint16_t a = f.onInput(INPUT_VERY_LONG_PRESS, 200);
+  TEST_ASSERT_EQUAL(0, a & ACT_SEND_ADMIN);
   TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
   a = f.onInput(INPUT_LONG_PRESS, 210);
-  TEST_ASSERT_EQUAL(0, a & (ACT_ADMIN_SAVE | ACT_ADMIN_TOGGLE_SIM));
+  TEST_ASSERT_EQUAL(0, a & ACT_SEND_ADMIN);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());  // 길게 = 짧게와 같은 확정
+}
+
+// 관리자 메뉴의 커서를 item 으로 옮기고 확정
+static uint16_t pickAdmin(ScreenFlow &f, AdminItem item, uint32_t now) {
+  while (f.adminCursor() != item) f.onInput(INPUT_ROTATE_CW, now);
+  return f.onInput(INPUT_SHORT_PRESS, now);
+}
+
+void test_admin_boots_to_menu_without_waiting_compass() {
+  ScreenFlow f;
+  f.begin(0, true);
+  f.onListItem(item(0, 1, 10, "A", 1), 10);  // 나침반 상태(STATUS) 없이도
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_EQUAL(0, f.adminCursor());
 }
 
 void test_admin_actions() {
   ScreenFlow f = readyAtSelect(true);
   TEST_ASSERT_TRUE(f.admin());
-  f.onInput(INPUT_ROTATE_CW, 200);
-  uint8_t a = f.onInput(INPUT_LONG_PRESS, 210);
-  TEST_ASSERT_TRUE(a & ACT_ADMIN_SAVE);
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  uint16_t a = pickAdmin(f, ADMIN_ITEM_GPS, 200);
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_TOGGLE_SIM, f.adminAction());
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  pickAdmin(f, ADMIN_ITEM_EXIT, 210);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+  // 일반 화면에서도 길게 = 여기 저장 (그대로 유지)
+  f.onInput(INPUT_ROTATE_CW, 220);
+  a = f.onInput(INPUT_LONG_PRESS, 230);
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_SAVE_HERE, f.adminAction());
   TEST_ASSERT_EQUAL(11, f.adminTargetId());  // 커서 위 목적지
   TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
-  a = f.onInput(INPUT_VERY_LONG_PRESS, 220);
-  TEST_ASSERT_TRUE(a & ACT_ADMIN_TOGGLE_SIM);
+  // 3초 = 관리자 메뉴로
+  a = f.onInput(INPUT_VERY_LONG_PRESS, 240);
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_FALSE(a & ACT_SEND_ADMIN);
+}
+
+void test_admin_very_long_from_guide_sends_idle() {
+  ScreenFlow f = readyAtSelect(true);
+  pickAdmin(f, ADMIN_ITEM_EXIT, 200);
+  f.onInput(INPUT_SHORT_PRESS, 210);  // 와일드스톰 안내
+  TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
+  uint16_t a = f.onInput(INPUT_VERY_LONG_PRESS, 220);
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_TRUE(a & ACT_SEND_IDLE);
+}
+
+void test_cal_compass_starts_and_stops() {
+  ScreenFlow f = readyAtSelect(true);
+  uint16_t a = pickAdmin(f, ADMIN_ITEM_COMPASS, 200);
+  TEST_ASSERT_EQUAL(SCREEN_CAL, f.screen());
+  TEST_ASSERT_EQUAL(CAL_COMPASS, f.calKind());
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_COMPASS_CAL, f.adminAction());
+  TEST_ASSERT_EQUAL(1, f.calItemCount());  // 뒤로만
+  TEST_ASSERT_TRUE(f.calCursorIsBack());
+  CalInfoPayload ci{};
+  ci.kind = CAL_COMPASS;
+  ci.phase = CAL_RUNNING;
+  ci.progress = 50;
+  TEST_ASSERT_TRUE(f.onCalInfo(ci, 300) & ACT_CAL_CHANGED);
+  TEST_ASSERT_EQUAL(50, f.calInfo().progress);
+  a = f.onInput(INPUT_SHORT_PRESS, 400);  // 뒤로
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_CAL_STOP, f.adminAction());
+}
+
+void test_cal_north_save_and_back() {
+  ScreenFlow f = readyAtSelect(true);
+  uint16_t a = pickAdmin(f, ADMIN_ITEM_NORTH, 200);
+  TEST_ASSERT_EQUAL(SCREEN_CAL, f.screen());
+  TEST_ASSERT_FALSE(a & ACT_SEND_ADMIN);  // 들어갈 때는 아무것도 안 보냄
+  TEST_ASSERT_EQUAL(2, f.calItemCount());
+  a = f.onInput(INPUT_SHORT_PRESS, 210);
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_NORTH_SET, f.adminAction());
+  TEST_ASSERT_EQUAL(SCREEN_CAL, f.screen());
+  a = f.onInput(INPUT_LONG_PRESS, 220);  // 길게 = 메뉴로
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_FALSE(a & ACT_SEND_ADMIN);  // 북쪽은 중단할 측정이 없음
+}
+
+void test_cal_position_saves_cursor_destination() {
+  ScreenFlow f = readyAtSelect(true);
+  pickAdmin(f, ADMIN_ITEM_POSITION, 200);
+  TEST_ASSERT_EQUAL(4, f.calItemCount());  // 목적지 3 + 뒤로
+  f.onInput(INPUT_ROTATE_CW, 210);
+  f.onInput(INPUT_ROTATE_CW, 211);
+  TEST_ASSERT_EQUAL(2, f.calDestIndex(f.calCursor()));
+  uint16_t a = f.onInput(INPUT_SHORT_PRESS, 220);
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_SAVE_HERE, f.adminAction());
+  TEST_ASSERT_EQUAL(12, f.adminTargetId());
+}
+
+void test_cal_beacon_lists_only_beacon_destinations() {
+  ScreenFlow f;
+  f.begin(0, true);
+  f.onListItem(item(0, 3, 10, "A", 1), 10);
+  f.onListItem(item(1, 3, 11, "B", 0), 10);  // 비콘 없음
+  f.onListItem(item(2, 3, 12, "C", 3), 10);
+  pickAdmin(f, ADMIN_ITEM_BEACON, 20);
+  TEST_ASSERT_EQUAL(3, f.calItemCount());  // A, C, 뒤로
+  TEST_ASSERT_EQUAL(0, f.calDestIndex(0));
+  TEST_ASSERT_EQUAL(2, f.calDestIndex(1));
+  TEST_ASSERT_EQUAL(3, f.calDestIndex(2));  // 뒤로
+  f.onInput(INPUT_ROTATE_CW, 30);
+  uint16_t a = f.onInput(INPUT_SHORT_PRESS, 40);
+  TEST_ASSERT_TRUE(a & ACT_SEND_ADMIN);
+  TEST_ASSERT_EQUAL(ADMIN_BEACON_CAL, f.adminAction());
+  TEST_ASSERT_EQUAL(12, f.adminTargetId());
+  TEST_ASSERT_EQUAL(CAL_RUNNING, f.calInfo().phase);
+  a = f.onInput(INPUT_SHORT_PRESS, 50);  // 측정 중에는 다시 시작 안 함
+  TEST_ASSERT_FALSE(a & ACT_SEND_ADMIN);
+  a = f.onInput(INPUT_VERY_LONG_PRESS, 60);  // 3초 = 메뉴 + 측정 중단
+  TEST_ASSERT_EQUAL(SCREEN_ADMIN, f.screen());
+  TEST_ASSERT_EQUAL(ADMIN_CAL_STOP, f.adminAction());
+}
+
+// ---------- 나침반 깨우기 (켤 때마다) ----------
+
+void test_warmup_shown_when_compass_not_ready() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onStatus(1, 50);
+  f.onListItem(item(0, 1, 10, "A"), 60);
+  TEST_ASSERT_EQUAL(SCREEN_WARMUP, f.screen());
+  f.onStatus(2, 100);
+  f.tick(1000);
+  TEST_ASSERT_EQUAL(SCREEN_WARMUP, f.screen());  // 1초 유지 전
+  f.onStatus(1, 1050);                           // 다시 떨어짐 → 처음부터
+  f.onStatus(3, 1100);
+  f.tick(2050);
+  TEST_ASSERT_EQUAL(SCREEN_WARMUP, f.screen());
+  uint16_t a = f.onStatus(3, 2100);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+  TEST_ASSERT_TRUE(a & ACT_SCREEN_CHANGED);
+}
+
+void test_warmup_can_be_skipped() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onStatus(0, 50);
+  f.onListItem(item(0, 1, 10, "A"), 60);
+  TEST_ASSERT_EQUAL(SCREEN_WARMUP, f.screen());
+  f.onInput(INPUT_ROTATE_CW, 70);
+  TEST_ASSERT_EQUAL(SCREEN_WARMUP, f.screen());
+  f.onInput(INPUT_SHORT_PRESS, 80);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+}
+
+void test_start_waits_for_compass_status() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onListItem(item(0, 1, 10, "A"), 60);
+  TEST_ASSERT_EQUAL(SCREEN_START, f.screen());  // 나침반 상태를 모름
+  f.onStatus(3, 100);
+  TEST_ASSERT_EQUAL(SCREEN_SELECT, f.screen());
+}
+
+void test_restore_skips_warmup() {
+  ScreenFlow f;
+  f.begin(0, false);
+  f.onStatus(0, 50);
+  f.onCurrent(current(MODE_DESTINATION, 10, true), 60);
+  f.onListItem(item(0, 1, 10, "A"), 70);
+  TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());  // 안내 복원이 우선 (상태줄로 8자 안내)
 }
 
 void test_inputs_ignored_on_start_screen() {
   ScreenFlow f;
   f.begin(0, false);
-  uint8_t a = f.onInput(INPUT_SHORT_PRESS, 10);
+  uint16_t a = f.onInput(INPUT_SHORT_PRESS, 10);
   TEST_ASSERT_EQUAL(SCREEN_START, f.screen());
   TEST_ASSERT_FALSE(a & ACT_SEND_SELECT);
 }
@@ -303,21 +471,15 @@ void test_icon_keys() {
 
 // ---------- CrowPanel 재부팅 복원 ----------
 
-static CurrentPayload current(uint8_t mode, uint8_t id, bool active) {
-  CurrentPayload c{};
-  c.mode = mode;
-  c.targetId = id;
-  c.active = active ? 1 : 0;
-  return c;
-}
 
 void test_boot_restores_active_guide_without_resending_select() {
   ScreenFlow f;
   f.begin(0, false);
+  f.onStatus(3, 90);
   f.onListItem(item(0, 3, 10, "와일드스톰", 1), 100);
   f.onListItem(item(1, 3, 11, "후룸라이드", 2), 100);
   // 목록이 다 오기 전에 상태가 와도 기억했다가
-  uint8_t a = f.onCurrent(current(MODE_DESTINATION, 11, true), 100);
+  uint16_t a = f.onCurrent(current(MODE_DESTINATION, 11, true), 100);
   TEST_ASSERT_FALSE(a & ACT_SEND_SELECT);
   a = f.onListItem(item(2, 3, 12, "슈퍼바이킹", 3), 110);
   TEST_ASSERT_EQUAL(SCREEN_GUIDE, f.screen());
@@ -360,7 +522,7 @@ void test_restore_unknown_target_falls_back_to_select() {
 
 void test_leaving_guide_sends_idle() {
   ScreenFlow f = guidingFirst();
-  uint8_t a = f.onInput(INPUT_SHORT_PRESS, 300);
+  uint16_t a = f.onInput(INPUT_SHORT_PRESS, 300);
   TEST_ASSERT_TRUE(a & ACT_SEND_IDLE);
   ScreenFlow g = guidingFirst();
   g.onNav(nav(MODE_DESTINATION, 10, true), 300);  // 도착
@@ -387,7 +549,17 @@ int main(int, char **) {
   RUN_TEST(test_friends_list_cycles_and_selects_peer);
   RUN_TEST(test_friends_empty_back_item_returns_to_select);
   RUN_TEST(test_visitor_long_press_acts_as_short_and_no_admin_action);
+  RUN_TEST(test_admin_boots_to_menu_without_waiting_compass);
   RUN_TEST(test_admin_actions);
+  RUN_TEST(test_admin_very_long_from_guide_sends_idle);
+  RUN_TEST(test_cal_compass_starts_and_stops);
+  RUN_TEST(test_cal_north_save_and_back);
+  RUN_TEST(test_cal_position_saves_cursor_destination);
+  RUN_TEST(test_cal_beacon_lists_only_beacon_destinations);
+  RUN_TEST(test_warmup_shown_when_compass_not_ready);
+  RUN_TEST(test_warmup_can_be_skipped);
+  RUN_TEST(test_start_waits_for_compass_status);
+  RUN_TEST(test_restore_skips_warmup);
   RUN_TEST(test_inputs_ignored_on_start_screen);
   RUN_TEST(test_arrow_frame_basic_and_hysteresis);
   RUN_TEST(test_icon_keys);

@@ -19,12 +19,11 @@ struct Default {
   uint8_t beaconId;
 };
 
-// 기본 목록: 대전 오월드 놀이기구 (이름은 바꿔도 됨, id 는 바꾸지 말 것)
+// 기본 목록: 학교 시연 3곳 (2026-12-13, 이전: 오월드 놀이기구). 이름은 바꿔도 됨, id 는 바꾸지 말 것
 const Default kDefaults[] = {
-    {1, "wildstorm", "와일드스톰", guidy::ICON_COASTER, 1},
-    {2, "flume", "후룸라이드", guidy::ICON_FLUME, 2},
-    {3, "viking", "슈퍼바이킹", guidy::ICON_VIKING, 3},
-    {4, "drop", "자이언트드롭", guidy::ICON_DROP, 0},
+    {1, "eng", "공대", guidy::ICON_GEAR, 1},
+    {2, "liberal", "인사례 교양동", guidy::ICON_BOOK, 2},
+    {3, "field", "운동장", guidy::ICON_BALL, 3},
 };
 
 Destination list[kMaxDestinations];
@@ -102,8 +101,9 @@ bool loadJson() {
   return true;
 }
 
-// NVS 키는 15자 제한: "c_" + key(최대 13자)
+// NVS 키는 15자 제한: "c_" / "t_" + key(최대 13자)
 void coordKey(char *out, size_t cap, const Destination &d) { snprintf(out, cap, "c_%.13s", d.key); }
+void thresholdKey(char *out, size_t cap, const Destination &d) { snprintf(out, cap, "t_%.13s", d.key); }
 
 }  // namespace
 
@@ -193,6 +193,33 @@ bool loadBeaconThreshold(int &dbm) {
 }
 
 void saveBeaconThreshold(int dbm) { prefs.putInt("bcn_thr", dbm); }
+
+bool loadBeaconThreshold(size_t i, int &dbm) {
+  if (i >= listCount) return false;
+  char k[16];
+  thresholdKey(k, sizeof(k), list[i]);
+  if (!prefs.isKey(k)) return false;
+  dbm = prefs.getInt(k, -65);
+  return true;
+}
+
+void saveBeaconThreshold(size_t i, int dbm) {
+  if (i >= listCount) return;
+  char k[16];
+  thresholdKey(k, sizeof(k), list[i]);
+  prefs.putInt(k, dbm);
+}
+
+void clearBeaconThresholds() {
+  for (size_t i = 0; i < listCount; i++) {
+    char k[16];
+    thresholdKey(k, sizeof(k), list[i]);
+    prefs.remove(k);
+  }
+}
+
+bool loadCompassCalibrated() { return prefs.getBool("imu_cal", false); }
+void saveCompassCalibrated() { prefs.putBool("imu_cal", true); }
 
 bool loadSimGps() { return prefs.getBool("gps_sim", false); }
 void saveSimGps(bool on) { prefs.putBool("gps_sim", on); }

@@ -1,5 +1,5 @@
 #pragma once
-// 놀이기구 아이콘 키. 목적지 목록(JSON/배열)의 문자열 키 <-> 화면에서 그릴 그림 번호
+// 목적지 아이콘 키. 목적지 목록(JSON/배열)의 문자열 키 <-> 화면에서 그릴 그림 번호
 #include <stdint.h>
 #include <string.h>
 
@@ -16,11 +16,14 @@ enum Icon : uint8_t {
   ICON_CASTLE,
   ICON_BALLOON,
   ICON_FRIEND,
+  ICON_GEAR,  // 학교 시연용 (2026-12-13): 공대
+  ICON_BOOK,  // 교양동
+  ICON_BALL,  // 운동장
   ICON_COUNT,
 };
 
 constexpr const char *kIconKeys[ICON_COUNT] = {
-    "pin", "coaster", "flume", "viking", "drop", "ferris", "carousel", "castle", "balloon", "friend",
+    "pin", "coaster", "flume", "viking", "drop", "ferris", "carousel", "castle", "balloon", "friend", "gear", "book", "ball",
 };
 
 inline Icon iconFromKey(const char *key) {

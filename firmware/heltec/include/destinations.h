@@ -35,9 +35,16 @@ void print();
 bool loadHeadingOffset(float &deg);
 void saveHeadingOffset(float deg);
 
-// 비콘 도착 기준 RSSI 도 저장 (시리얼 'ta' / 't-60')
+// 비콘 도착 기준 RSSI: 전체 기본값(시리얼 't-60') + 목적지별 보정값(관리자 '도착 거리' / 시리얼 'ta')
 bool loadBeaconThreshold(int &dbm);
 void saveBeaconThreshold(int dbm);
+bool loadBeaconThreshold(size_t i, int &dbm);
+void saveBeaconThreshold(size_t i, int dbm);
+void clearBeaconThresholds();
+
+// 나침반 센서 보정을 센서에 저장한 적 있는지 (최초 1회 표시용)
+bool loadCompassCalibrated();
+void saveCompassCalibrated();
 
 // 가상 GPS 사용 여부
 bool loadSimGps();

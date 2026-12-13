@@ -1,6 +1,6 @@
 #pragma once
 // Guidy 화면 (LVGL 9, 컨셉: docs/나침반.pdf 레트로 픽셀 아트)
-// 화면 4종 + 친구 목록을 한 번 만들어 두고 보이기/숨기기만 함. 화면 상태 결정은 guidy::ScreenFlow(main.cpp).
+// 화면(시작·선택·친구·안내·도착·나침반 준비·관리자 메뉴·보정)을 한 번 만들어 두고 보이기/숨기기만 함. 화면 상태 결정은 guidy::ScreenFlow(main.cpp).
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,6 +34,33 @@ void setFriends(const char *name, uint8_t icon, size_t index, size_t count);
 void setGuide(const char *name, int16_t angleDeci, uint16_t distanceM, bool hasFix, bool stale);
 // 도착 화면
 void setArrived(const char *name, uint8_t icon);
+
+// [켤 때마다] 나침반 준비: 정확도 0~3
+void setWarmup(uint8_t accuracy);
+
+// 관리자 메뉴 한 항목. tag 가 빈 문자열이면 숨김
+struct MenuItem {
+  const char *name;  // 48px 고정 문구
+  const char *desc;
+  const char *tag;   // 예: "최초 1회 · 완료"
+  bool tagOk;        // 초록(완료) / 빨강(필요)
+};
+void setAdminMenu(const MenuItem &m, size_t index, size_t count);
+
+// 보정 화면
+struct CalView {
+  const char *title;  // 48px 고정 문구
+  const char *tag;    // "최초 1회" 등
+  const char *guide;  // 안내 문구 (줄바꿈 가능)
+  const char *value;  // 큰 글자 (48px: 숫자·영문·기호만)
+  const char *unit;   // 값 아래 설명
+  int progress;       // 0~100, -1 = 막대 숨김
+  const char *item;   // 링으로 고르는 항목
+  const char *note;   // 항목 상태 (빈 문자열이면 숨김)
+  bool noteOk;
+  size_t count;       // 항목 수 (2 이상이면 ◀ ▶ 표시)
+};
+void setCal(const CalView &v);
 
 // 애니메이션 (시작 화면 점, 도착 화면 반짝이, 알림 시간)
 void tick(uint32_t now);

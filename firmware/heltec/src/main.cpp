@@ -3,16 +3,23 @@
 // 하는 일: BNO085 방향 + GNSS 위치 + BLE 비콘 도착 판정 + LoRa 일행 위치 → CrowPanel 로 화살표 정보 송신
 //
 // 화면 흐름(선택·안내·도착)은 CrowPanel 이 결정. Heltec 은 목적지 목록(5초마다)·현재 안내 상태·NAV·STATUS·일행 목록을 보내고
-// CrowPanel 의 MSG_SELECT(안내 대상 / MODE_IDLE), MSG_LIST_REQ, MSG_ADMIN(여기 저장 / GPS 전환)을 처리함.
+// CrowPanel 의 MSG_SELECT(안내 대상 / MODE_IDLE), MSG_LIST_REQ, MSG_ADMIN(여기 저장 / GPS 전환 / 보정)을 처리함.
+//
+// 보정 (CrowPanel 관리자 메뉴에서, 결과는 NVS·센서에 저장)
+//   [최초 1회] 나침반 보정 : 8자로 돌려 정확도 3 이 2초 유지되면 BNO085 내부 플래시에 저장
+//   [최초 1회] 북쪽 맞추기 : 기기 정면이 진북일 때 장착 방향 보정값 저장
+//   [최초 1회] 위치 저장   : 목적지 앞에서 GPS 좌표 저장
+//   [최초 1회] 도착 거리   : 도착 경계에서 비콘 RSSI 5초 측정 → 목적지별 기준값 저장
+//   [켤 때마다] 나침반 깨우기 : CrowPanel 이 정확도 2 이상이 될 때까지 8자 안내 (Heltec 은 정확도만 보냄)
 //
 // USB 시리얼 명령 (pio device monitor 에서 입력 후 Enter)
 //   n      : 기기 정면을 진북으로 향한 채 입력 → 나침반 장착 보정 저장
 //   b      : 비콘 RSSI 로그 켜기/끄기 (도착 기준값 측정용)
-//   t-60   : 도착 기준 RSSI 를 -60dBm 으로 (저장됨)
+//   t-60   : 모든 비콘의 도착 기준 RSSI 를 -60dBm 으로 (저장됨, 목적지별 보정값은 지움)
 //   g      : GPS NMEA 원문 출력 켜기/끄기
-//   vg     : 실제 GPS <-> 가상 GPS 전환 (저장됨, CrowPanel 버튼 3초와 같음)
+//   vg     : 실제 GPS <-> 가상 GPS 전환 (저장됨, CrowPanel 관리자 메뉴 'GPS 전환'과 같음)
 //   vr     : 가상 GPS 를 목적지에서 40m 떨어진 출발점으로 되돌림
-//   ta     : 비콘을 '도착 경계' 위치에 두고 입력 → 5초 측정해서 그 자리를 경계로 기준값 자동 설정 (저장됨)
+//   ta     : 지금 목적지의 '도착 경계'에서 입력 → 5초 측정해서 이 목적지 기준값 저장 (관리자 '도착 거리'와 같음)
 //   p      : 목적지 목록·좌표 출력
 //   c      : 저장한 목적지 좌표 전부 지우기
 //   s      : 상태 요약 출력
@@ -26,6 +33,7 @@
 #include "config.h"
 #include "debug_oled.h"
 #include "destinations.h"
+#include "guidy_calib.h"
 #include "guidy_gps_sim.h"
 #include "guidy_nav.h"
 #include "guidy_navigator.h"
@@ -48,6 +56,17 @@ static bool guideActive = false;  // CrowPanel 이 안내/도착 화면에 있�
 static uint8_t selfId = 0;
 static bool loraOk = false;
 static int16_t lastPeerRssi = 0;
+
+// ---------------- 보정 상태 ----------------
+
+static uint8_t calKind = CAL_NONE;
+static uint8_t calPhase = CAL_IDLE;
+static uint8_t calTargetIdx = 0;  // 비콘 보정 대상 목록 index
+static CompassCalibrator compassCal;
+static BeaconCalibrator beaconCal;
+static bool compassSaved = false;  // 나침반 보정을 센서에 저장한 적 있음 (NVS)
+static bool northSaved = false;    // 북쪽 보정값 있음 (NVS)
+static uint8_t beaconCalMask = 0;  // 목적지별 비콘 기준값 보정 여부 (bit = 목록 index)
 
 
 // ---------------- 위치 소스: 실제 GPS / 가상 GPS ----------------
@@ -212,9 +231,9 @@ static void sendStatus() {
   st.gpsFix = simGps ? GPS_FIX_SIM : gnss::fixType();
   st.satellites = simGps ? 0 : gnss::satellites();
   st.compassAccuracy = imu::accuracy();
-  st.beaconThreshold = static_cast<int8_t>(beacons::threshold());
-  st.beaconRssi = kNoRssi;
   const dest::Destination &d = dest::at(destIdx);
+  st.beaconThreshold = static_cast<int8_t>(d.beaconId ? beacons::threshold(d.beaconId) : beacons::threshold());
+  st.beaconRssi = kNoRssi;
   uint32_t now = millis();
   if (mode == MODE_DESTINATION && d.beaconId && beacons::hasSignal(d.beaconId, now))
     st.beaconRssi = static_cast<int8_t>(lroundf(beacons::rssi(d.beaconId)));
@@ -222,6 +241,35 @@ static void sendStatus() {
   st.debugFlags |= DEBUG_SHOW_BEACON;  // 개발용 빌드에서만 CrowPanel 에 비콘 RSSI 표시
 #endif
   sendMessage(MSG_STATUS, st);
+}
+
+// 보정 화면용 상태 (STATUS 와 같은 주기)
+static void sendCalInfo(uint32_t now) {
+  CalInfoPayload ci{};
+  ci.kind = calKind;
+  ci.phase = calPhase;
+  if (calPhase == CAL_RUNNING)
+    ci.progress = calKind == CAL_COMPASS ? compassCal.progress(now) : beaconCal.progress(now);
+  else
+    ci.progress = calPhase == CAL_DONE ? 100 : 0;
+  ci.targetId = dest::at(calTargetIdx).id;
+  if (compassSaved) ci.flags |= CALF_COMPASS_SAVED;
+  if (northSaved) ci.flags |= CALF_NORTH_SAVED;
+  if (imu::isVirtual()) ci.flags |= CALF_IMU_VIRTUAL;
+  if (gnss::hasFix()) ci.flags |= CALF_GPS_FIX;
+  if (simGps) ci.flags |= CALF_GPS_SIM;
+  ci.satellites = gnss::satellites();
+  ci.headingDeci = static_cast<int16_t>(lroundf(headingFilter.value() * 10.0f) % 3600);
+  ci.beaconCalMask = beaconCalMask;
+  for (size_t i = 0; i < dest::count() && i < kMaxListItems; i++) {
+    const dest::Destination &d = dest::at(i);
+    if (d.hasCoord) ci.coordMask |= static_cast<uint8_t>(1u << i);
+    ci.rssi[i] = kNoRssi;
+    ci.threshold[i] = static_cast<int8_t>(d.beaconId ? beacons::threshold(d.beaconId) : beacons::threshold());
+    if (d.beaconId && beacons::hasSignal(d.beaconId, now))
+      ci.rssi[i] = static_cast<int8_t>(lroundf(beacons::rssi(d.beaconId)));
+  }
+  sendMessage(MSG_CAL_INFO, ci);
 }
 
 static void sendNav(uint32_t now) {
@@ -268,6 +316,124 @@ static void saveHere(size_t idx) {
   }
 }
 
+// ---------------- 보정 ----------------
+
+// 목적지별 비콘 기준값(NVS)을 비콘 판정기에 적용
+static void applyBeaconThresholds() {
+  beaconCalMask = 0;
+  for (size_t i = 0; i < dest::count() && i < kMaxListItems; i++) {
+    int thr;
+    const dest::Destination &d = dest::at(i);
+    if (d.beaconId && dest::loadBeaconThreshold(i, thr)) {
+      beacons::setThreshold(d.beaconId, thr);
+      beaconCalMask |= static_cast<uint8_t>(1u << i);
+      Serial.printf("[ble] %s (beacon %u) threshold %d dBm\n", d.key, d.beaconId, thr);
+    }
+  }
+}
+
+static void calFinish(bool ok, const char *notice) {
+  calPhase = ok ? CAL_DONE : CAL_FAILED;
+  showNotice(notice, 0);
+}
+
+static void startCompassCal() {
+  calKind = CAL_COMPASS;
+  calPhase = CAL_RUNNING;
+  beaconCal.stop();
+  compassCal.start();
+  Serial.println("[cal] compass: 기기를 8자로 천천히 돌리세요 (정확도 3 이 2초 유지되면 저장)");
+}
+
+// 지금 기기 정면 = 진북 → 장착 방향 보정값 저장
+static void setNorthHere() {
+  calKind = CAL_NORTH;
+  if (imu::isVirtual()) {
+    calFinish(true, "가상 센서 · 생략");
+    return;
+  }
+  if (!imu::ok()) {
+    calFinish(false, "나침반 응답 없음");
+    return;
+  }
+  if (imu::accuracy() < 2) {
+    calFinish(false, "나침반 보정 먼저");
+    return;
+  }
+  float offset = northOffset(imu::rawHeadingDeg(), DECLINATION_DEG);
+  imu::setMountOffset(offset);
+  dest::saveHeadingOffset(offset);
+  headingFilter.reset();
+  northSaved = true;
+  Serial.printf("[cal] north: mount offset saved %.1f deg\n", offset);
+  calFinish(true, "북쪽 저장됨");
+}
+
+// 목적지 idx 비콘이 놓인 자리 기준으로 도착 경계 측정 시작 (5초, 루프를 막지 않음)
+static void startBeaconCal(size_t idx) {
+  const dest::Destination &d = dest::at(idx);
+  calKind = CAL_BEACON;
+  calTargetIdx = static_cast<uint8_t>(idx);
+  if (!d.beaconId) {
+    calFinish(false, "비콘 없는 목적지");
+    return;
+  }
+  compassCal.stop();
+  beaconCal.start(millis());
+  calPhase = CAL_RUNNING;
+  Serial.printf("[cal] beacon %u (%s): 5초 측정, 비콘과 기기를 움직이지 마세요\n", d.beaconId, d.key);
+}
+
+static void stopCal() {
+  if (calPhase == CAL_RUNNING) {
+    calPhase = CAL_IDLE;
+    Serial.println("[cal] stopped");
+  }
+  compassCal.stop();
+  beaconCal.stop();
+}
+
+static void calUpdate(uint32_t now) {
+  if (calPhase != CAL_RUNNING) return;
+  if (calKind == CAL_COMPASS) {
+    if (!compassCal.update(imu::accuracy(), now)) return;
+    if (!imu::saveCalibration()) {
+      calFinish(false, "센서 저장 실패");
+      return;
+    }
+    if (!imu::isVirtual()) {  // 가상 센서로는 '보정함' 기록을 남기지 않음
+      dest::saveCompassCalibrated();
+      compassSaved = true;
+    }
+    Serial.println("[cal] compass: calibration saved to sensor");
+    calFinish(true, imu::isVirtual() ? "가상 센서 · 저장 생략" : "나침반 보정 저장됨");
+  } else if (calKind == CAL_BEACON) {
+    const dest::Destination &d = dest::at(calTargetIdx);
+    static uint32_t lastSample = 0;
+    if (now - lastSample >= 80 && beacons::hasSignal(d.beaconId, now)) {
+      lastSample = now;
+      beaconCal.add(beacons::rssi(d.beaconId));
+    }
+    if (!beaconCal.finished(now)) return;
+    int thr;
+    float median;
+    if (!beaconCal.result(thr, median)) {
+      Serial.printf("[cal] beacon %u: 신호 부족 (%u개). 비콘 전원/거리 확인\n", d.beaconId,
+                    static_cast<unsigned>(beaconCal.samples()));
+      calFinish(false, "신호 부족 · 비콘 확인");
+      return;
+    }
+    beacons::setThreshold(d.beaconId, thr);
+    dest::saveBeaconThreshold(calTargetIdx, thr);
+    beaconCalMask |= static_cast<uint8_t>(1u << calTargetIdx);
+    Serial.printf("[cal] beacon %u (%s): median %.1f dBm -> threshold %d dBm (saved, 해제는 %d dBm 아래)\n",
+                  d.beaconId, d.key, median, thr, thr - 5);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "기준 %d 저장됨", thr);
+    calFinish(true, msg);
+  }
+}
+
 static void handlePanelFrame() {
   switch (panelParser.type()) {
     case MSG_SELECT: {
@@ -296,11 +462,28 @@ static void handlePanelFrame() {
     case MSG_ADMIN: {
       AdminPayload ad{};
       if (!panelParser.payloadAs(ad)) return;
-      if (ad.action == ADMIN_TOGGLE_SIM) {
-        setSimGps(!simGps);
-      } else if (ad.action == ADMIN_SAVE_HERE) {
-        int idx = dest::indexOfId(ad.targetId);
-        if (idx >= 0) saveHere(static_cast<size_t>(idx));
+      int idx = dest::indexOfId(ad.targetId);
+      switch (ad.action) {
+        case ADMIN_TOGGLE_SIM:
+          setSimGps(!simGps);
+          break;
+        case ADMIN_SAVE_HERE:
+          if (idx >= 0) saveHere(static_cast<size_t>(idx));
+          break;
+        case ADMIN_COMPASS_CAL:
+          startCompassCal();
+          break;
+        case ADMIN_NORTH_SET:
+          setNorthHere();
+          break;
+        case ADMIN_BEACON_CAL:
+          if (idx >= 0) startBeaconCal(static_cast<size_t>(idx));
+          break;
+        case ADMIN_CAL_STOP:
+          stopCal();
+          break;
+        default:
+          break;
       }
       break;
     }
@@ -310,36 +493,6 @@ static void handlePanelFrame() {
 }
 
 // ---------------- 시리얼 명령 ----------------
-
-// 지금 선택한 목적지의 비콘이 놓인 자리를 "도착 경계"로 삼아 기준값을 정함.
-// 5초 동안 걸러진 RSSI 의 중앙값 - 3dB (경계에 서 있어도 도착으로 잡히도록 약간 여유)
-static void calibrateBeaconThreshold() {
-  const dest::Destination &d = dest::at(destIdx);
-  if (!d.beaconId) {
-    Serial.println("[ble] 이 목적지에는 비콘이 없음");
-    return;
-  }
-  Serial.printf("[ble] calibrating beacon %u for 5 s... 비콘과 기기를 움직이지 마세요\n", d.beaconId);
-  float samples[60];
-  int n = 0;
-  uint32_t start = millis();
-  while (millis() - start < 5000) {
-    uint32_t now = millis();
-    beacons::poll(now);
-    if (beacons::hasSignal(d.beaconId, now) && n < 60) samples[n++] = beacons::rssi(d.beaconId);
-    delay(80);
-  }
-  if (n < 10) {
-    Serial.printf("[ble] !! 신호가 부족함 (%d개). 비콘 전원/거리 확인\n", n);
-    return;
-  }
-  std::sort(samples, samples + n);
-  int threshold = static_cast<int>(lroundf(samples[n / 2])) - 3;
-  beacons::setThreshold(threshold);
-  dest::saveBeaconThreshold(threshold);
-  Serial.printf("[ble] median %.1f dBm -> threshold %d dBm (saved, 해제는 %d dBm 아래)\n", samples[n / 2], threshold,
-                threshold - 5);
-}
 
 
 static void printSummary() {
@@ -359,8 +512,12 @@ static void printSummary() {
   Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f recoveries=%lu\n", imu::ok(),
                 imu::accuracy(), imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value(),
                 static_cast<unsigned long>(imu::recoveries()));
-  Serial.printf("[sum] lora=%s fem=%s self=%02X  beacon threshold=%d bat=%u%%\n", loraOk ? "ok" : "FAIL",
-                loralink::femName(), selfId, beacons::threshold(), batteryPercent());
+  uint32_t pinMv = analogReadMilliVolts(PIN_BAT_ADC);
+  Serial.printf("[sum] lora=%s fem=%s self=%02X  beacon threshold=%d bat=%u%% (GPIO3 %lumV -> %.2fV)\n",
+                loraOk ? "ok" : "FAIL", loralink::femName(), selfId, beacons::threshold(), batteryPercent(),
+                static_cast<unsigned long>(pinMv), pinMv * BAT_DIVIDER / 1000.0f);
+  Serial.printf("[sum] cal compass_saved=%d north_saved=%d beacon_mask=0x%02X\n", compassSaved, northSaved,
+                beaconCalMask);
   loralink::printStats(millis());
   Serial.printf("[sum] panel frames=%lu crc_err=%lu\n", panelParser.frames(), panelParser.crcErrors());
 }
@@ -379,21 +536,7 @@ static void handleCommand(const String &cmd) {
     return;
   }
   if (cmd == "n") {
-    if (imu::isVirtual()) {
-      Serial.println("[imu] 가상 IMU 라 북쪽 보정 불필요 (h0 = 북쪽)");
-      return;
-    }
-    if (!imu::ok()) {
-      Serial.println("[imu] !! 센서 응답 없음, 보정 취소");
-      return;
-    }
-    if (imu::accuracy() < 2) Serial.println("[imu] 경고: 자력계 보정 정확도가 낮음. 8자로 돌린 뒤 다시 하는 게 좋음");
-    // 지금 기기 정면이 진북 → 자북 heading 은 -편각 이어야 함
-    float offset = static_cast<float>(wrap180(-DECLINATION_DEG - imu::rawHeadingDeg()));
-    imu::setMountOffset(offset);
-    dest::saveHeadingOffset(offset);
-    headingFilter.reset();
-    Serial.printf("[imu] mount offset saved: %.1f deg\n", offset);
+    setNorthHere();
   } else if (cmd == "b") {
     static bool on = false;
     on = !on;
@@ -412,13 +555,15 @@ static void handleCommand(const String &cmd) {
     gnss::setEcho(on);
     Serial.printf("[gps] NMEA echo %s\n", on ? "on" : "off");
   } else if (cmd == "ta") {
-    calibrateBeaconThreshold();
+    startBeaconCal(destIdx);
   } else if (cmd.startsWith("t")) {
     int v = cmd.substring(1).toInt();
     if (v < -20 && v > -110) {
       beacons::setThreshold(v);
       dest::saveBeaconThreshold(v);
-      Serial.printf("[ble] threshold = %d dBm (saved)\n", v);
+      dest::clearBeaconThresholds();
+      beaconCalMask = 0;
+      Serial.printf("[ble] all thresholds = %d dBm (saved, per-destination values cleared)\n", v);
     }
   } else if (cmd == "p") {
     dest::print();
@@ -532,7 +677,7 @@ static void updateDebugOled(uint32_t now) {
   d.panelFrames = panelParser.frames();
   d.panelErrors = panelParser.crcErrors();
   d.batteryPct = batteryPercent();
-  d.beaconThreshold = beacons::threshold();
+  d.beaconThreshold = ds.beaconId ? beacons::threshold(ds.beaconId) : beacons::threshold();
   debugoled::update(d, now);
 #else
   (void)now;
@@ -579,13 +724,16 @@ void setup() {
   else thr = BEACON_RSSI_THRESHOLD_DBM;
   if (!imu::isVirtual() && dest::loadHeadingOffset(off)) {
     imu::setMountOffset(off);
+    northSaved = true;
     Serial.printf("[imu] mount offset loaded: %.1f\n", off);
   }
+  compassSaved = dest::loadCompassCalibrated();
 
   gnss::begin();
   imu::begin();
   beacons::begin();
   beacons::setThreshold(thr);
+  applyBeaconThresholds();
   loraOk = loralink::begin(GUIDY_GROUP_ID, selfId);
   sendList();
 }
@@ -598,6 +746,7 @@ void loop() {
   bool freshHeading = imu::poll();
   beacons::poll(now);
   pollSerialCommands();
+  calUpdate(now);
 
   // 필터는 새 샘플이 들어왔을 때만 갱신 (루프마다 갱신하면 필터 효과가 사라짐)
   if (freshHeading) headingFilter.update(static_cast<float>(trueHeading(imu::magneticHeadingDeg(), DECLINATION_DEG)));
@@ -636,6 +785,7 @@ void loop() {
   if (now - lastStatus >= STATUS_PERIOD_MS) {
     lastStatus = now;
     sendStatus();
+    sendCalInfo(now);
     digitalWrite(PIN_LED, !digitalRead(PIN_LED));
   }
   static uint32_t lastList = 0, lastPeers = 0;

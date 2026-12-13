@@ -23,9 +23,11 @@ constexpr int PIN_PANEL_RX = 44;
 constexpr int PIN_IMU_SDA = 47;
 constexpr int PIN_IMU_SCL = 48;
 constexpr int PIN_IMU_INT = 4;
-// RST 를 GPIO6 으로 제어하면 센서가 읽기를 거부하는 상태가 됨 (실물 2026-12-02, 원인 조사 중) → 일단 사용 안 함.
-// RST 선은 빼 두거나 연결돼 있어도 됨 (핀을 건드리지 않음).
-constexpr int PIN_IMU_RST = -1;
+// RST: 센서가 I2C 주소에는 대답하지만 데이터를 안 주는 상태로 굳는 일이 있음 (실물 2026-12-12, 켠 뒤 25~60초)
+// → 전원을 껐다 켜거나 RST 로만 돌아옴. imu.cpp 가 직접 LOW 10ms → HIGH → 300ms 대기 후 연결.
+// (2026-12-02 실패는 라이브러리에 RST 를 넘겨 리셋 10ms 뒤 바로 통신한 탓. 지금은 라이브러리에 안 넘김)
+// 안 되면 -1 로 되돌리면 됨 (핀을 건드리지 않음). GPIO33: 이 보드(S3R2)에서 비어 있는 핀 (2026-12-12 연결)
+constexpr int PIN_IMU_RST = -1;  // 2026-12-12: GPIO33 으로 LOW 펄스를 주면 센서가 I2C 에서 사라짐 (전원을 껐다 켜야 복구) → 사용 안 함
 
 // --- GNSS (SH1.25 8핀 커넥터, L76K, 기본 9600bps) ---
 constexpr int PIN_GNSS_TX = 38;      // ESP32 → GNSS

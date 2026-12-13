@@ -77,7 +77,7 @@ void poll(uint32_t now) {
     bool arrived = detectors[s.id].update(s.rssi, now);
     if (logging) {
       Serial.printf("[ble] beacon=%u rssi=%d filtered=%.1f threshold=%d arrived=%d\n", s.id, s.rssi,
-                    detectors[s.id].filteredRssi(), currentThreshold, arrived);
+                    detectors[s.id].filteredRssi(), detectors[s.id].threshold(), arrived);
     }
   }
   if (scan && !scan->isScanning()) scan->start(0, false, true);
@@ -92,6 +92,10 @@ void setThreshold(int dbm) {
   for (auto &d : detectors) d.setThreshold(dbm);
 }
 int threshold() { return currentThreshold; }
+void setThreshold(uint8_t id, int dbm) {
+  if (id <= kMaxBeaconId) detectors[id].setThreshold(dbm);
+}
+int threshold(uint8_t id) { return id <= kMaxBeaconId ? detectors[id].threshold() : currentThreshold; }
 void setLogging(bool on) { logging = on; }
 
 }  // namespace beacons

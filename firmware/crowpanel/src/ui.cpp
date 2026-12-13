@@ -34,8 +34,9 @@ const lv_color_t kDark = lv_color_hex(0x10162A);
 constexpr int kArrowPx = 144;
 constexpr int kIconPx = 96;  // 16 x 6
 constexpr int kMarkerRadius = 205;
+constexpr size_t kMaxItemText = 64;
 constexpr size_t kMaxDots = 9;
-constexpr int kScreenCount = 5;
+constexpr int kScreenCount = 8;
 
 lv_obj_t *screens[kScreenCount];  // guidy::Screen 순서
 
@@ -69,6 +70,20 @@ lv_obj_t *arrivedName, *arrivedIconObj;
 pixelart::Image arrivedIcon;
 int arrivedLastIcon = -1;
 lv_obj_t *sparkles[6];
+
+// 나침반 준비
+lv_obj_t *warmSegs[3], *warmText;
+int warmLast = -1;
+
+// 관리자 메뉴
+lv_obj_t *menuName, *menuDesc, *menuTag;
+lv_obj_t *menuDots[kMaxDots];
+bool menuTagOk = true;
+
+// 보정
+lv_obj_t *calTitle, *calTag, *calGuide, *calValue, *calUnit, *calBar, *calBarFill, *calItem, *calNote;
+int calLastProgress = -2;
+bool calNoteOk = true;
 
 guidy::Screen current = guidy::SCREEN_START;
 
@@ -134,6 +149,13 @@ void drawIcon(pixelart::Image &img, lv_obj_t *obj, int &lastIcon, uint8_t icon) 
   lv_obj_invalidate(obj);
 }
 
+void makeDots(lv_obj_t *s, lv_obj_t **dots) {
+  for (size_t i = 0; i < kMaxDots; i++) {
+    dots[i] = makeBox(s, 10, 10, kBlue);
+    lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
 // 큰 제목, < 아이콘 >, 이름, 페이지 점
 void makeListView(lv_obj_t *s, ListView &v, const char *title) {
   makeLabel(s, &font_ko_48, kCream, 0, -120, title);
@@ -141,24 +163,36 @@ void makeListView(lv_obj_t *s, ListView &v, const char *title) {
   makeLabel(s, &font_ko_48, kYellow, -140, -5, "<");
   makeLabel(s, &font_ko_48, kYellow, 140, -5, ">");
   v.name = makeLabel(s, &font_ko_24, kCream, 0, 75, "");
-  for (size_t i = 0; i < kMaxDots; i++) {
-    v.dots[i] = makeBox(s, 10, 10, kBlue);
-    lv_obj_add_flag(v.dots[i], LV_OBJ_FLAG_HIDDEN);
-  }
+  makeDots(s, v.dots);
 }
 
-void setDots(ListView &v, size_t index, size_t count) {
+void setDots(lv_obj_t **dots, size_t index, size_t count) {
   size_t n = count > kMaxDots ? kMaxDots : count;
   int total = static_cast<int>(n) * 18 - 8;
   for (size_t i = 0; i < kMaxDots; i++) {
     if (i >= n) {
-      lv_obj_add_flag(v.dots[i], LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
       continue;
     }
-    lv_obj_clear_flag(v.dots[i], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(v.dots[i], LV_ALIGN_CENTER, -total / 2 + 5 + static_cast<int>(i) * 18, 118);
-    lv_obj_set_style_bg_color(v.dots[i], i == index ? kYellow : kBlue, 0);
+    lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(dots[i], LV_ALIGN_CENTER, -total / 2 + 5 + static_cast<int>(i) * 18, 118);
+    lv_obj_set_style_bg_color(dots[i], i == index ? kYellow : kBlue, 0);
   }
+}
+
+void setVisible(lv_obj_t *o, bool on) {
+  bool hidden = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN);
+  if (on && hidden) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+  if (!on && !hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+// 초록(완료) / 빨강(필요) 글자 띠. 바뀔 때만 스타일을 건드림
+void setOkChip(lv_obj_t *chip, bool ok, bool &last) {
+  if (ok == last) return;
+  last = ok;
+  lv_color_t c = ok ? kTeal : kRed;
+  lv_obj_set_style_bg_color(chip, c, 0);
+  lv_obj_set_style_border_color(chip, c, 0);
 }
 
 void placeMarker(int16_t angleDeci) {
@@ -188,7 +222,7 @@ void refreshStatusPill(uint32_t now) {
     color = kBlue;
   } else if (s.gpsFix == 0) {
     text = "GPS 찾는 중";
-  } else if (s.compassAccuracy < 2) {
+  } else if (s.compassAccuracy < 2 && current != guidy::SCREEN_WARMUP) {  // 깨우기 화면은 자체 안내
     text = "8자로 돌려 주세요";
   }
   // 바뀔 때만 건드림 (스타일을 매번 설정하면 매 프레임 다시 그려짐)
@@ -216,6 +250,50 @@ void create() {
   lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
   for (int i = 0; i < kScreenCount; i++) screens[i] = makeScreen(i == guidy::SCREEN_ARRIVED ? kGreen : kNavy);
+
+  // --- 나침반 준비 (켤 때마다) ---
+  lv_obj_t *wu = screens[guidy::SCREEN_WARMUP];
+  makeLabel(wu, &font_ko_48, kCream, 0, -110, "나침반 준비");
+  makeChip(makeLabel(wu, &font_ko_24, kCream, 0, -62, "켤 때마다"), kTeal, kTeal, 10, 2);
+  makeLabel(wu, &font_ko_24, kCream, 0, -8, "기기를 8자로 천천히\n돌려 주세요");
+  for (int i = 0; i < 3; i++) {
+    warmSegs[i] = makeBox(wu, 64, 22, kDark);
+    lv_obj_set_style_border_color(warmSegs[i], kCream, 0);
+    lv_obj_set_style_border_width(warmSegs[i], 3, 0);
+    lv_obj_align(warmSegs[i], LV_ALIGN_CENTER, (i - 1) * 76, 58);
+  }
+  warmText = makeLabel(wu, &font_ko_24, kYellow, 0, 95, "정확도 0/3");
+  makeLabel(wu, &font_ko_24, kBlue, 0, 135, "버튼: 건너뛰기");
+
+  // --- 관리자 메뉴 ---
+  lv_obj_t *am = screens[guidy::SCREEN_ADMIN];
+  makeChip(makeLabel(am, &font_ko_24, kCream, 0, -130, "관리자 메뉴"), kBlue, kBlue, 10, 2);
+  menuName = makeLabel(am, &font_ko_48, kCream, 0, -72, "");
+  makeLabel(am, &font_ko_48, kYellow, -180, -72, "<");
+  makeLabel(am, &font_ko_48, kYellow, 180, -72, ">");
+  menuDesc = makeLabel(am, &font_ko_24, kCream, 0, -8, "");
+  menuTag = makeLabel(am, &font_ko_24, kCream, 0, 55, "");
+  makeChip(menuTag, kTeal, kTeal, 10, 2);
+  makeDots(am, menuDots);
+  makeLabel(am, &font_ko_24, kBlue, 0, 150, "링: 넘기기 · 버튼: 선택");
+
+  // --- 보정 ---
+  lv_obj_t *cs = screens[guidy::SCREEN_CAL];
+  calTitle = makeLabel(cs, &font_ko_48, kCream, 0, -125, "");
+  calTag = makeLabel(cs, &font_ko_24, kCream, 0, -82, "");
+  makeChip(calTag, kTeal, kTeal, 10, 2);
+  calGuide = makeLabel(cs, &font_ko_24, kCream, 0, -32, "");
+  calValue = makeLabel(cs, &font_ko_48, kYellow, 0, 22, "");
+  calUnit = makeLabel(cs, &font_ko_24, kCream, 0, 58, "");
+  calBar = makeBox(cs, 224, 18, kDark);
+  lv_obj_set_style_border_color(calBar, kCream, 0);
+  lv_obj_set_style_border_width(calBar, 3, 0);
+  lv_obj_align(calBar, LV_ALIGN_CENTER, 0, 88);
+  calBarFill = makeBox(calBar, 0, 12, kGreen);
+  lv_obj_align(calBarFill, LV_ALIGN_LEFT_MID, 3, 0);
+  calItem = makeLabel(cs, &font_ko_24, kYellow, 0, 122, "");
+  calNote = makeLabel(cs, &font_ko_24, kCream, 0, 154, "");
+  makeChip(calNote, kTeal, kTeal, 8, 1);
 
   // --- 시작 ---
   lv_obj_t *st = screens[guidy::SCREEN_START];
@@ -331,13 +409,13 @@ void setDebug(const char *text) { setLabel(debugLabel, text); }
 void setSelect(const char *name, uint8_t icon, size_t index, size_t count) {
   setLabel(selectView.name, name);
   drawIcon(selectView.iconImg, selectView.icon, selectView.lastIcon, icon);
-  setDots(selectView, index, count);
+  setDots(selectView.dots, index, count);
 }
 
 void setFriends(const char *name, uint8_t icon, size_t index, size_t count) {
   setLabel(friendsView.name, name);
   drawIcon(friendsView.iconImg, friendsView.icon, friendsView.lastIcon, icon);
-  setDots(friendsView, index, count);
+  setDots(friendsView.dots, index, count);
 }
 
 void setGuide(const char *name, int16_t angleDeci, uint16_t distanceM, bool hasFix, bool stale) {
@@ -358,9 +436,13 @@ void setGuide(const char *name, int16_t angleDeci, uint16_t distanceM, bool hasF
   if (stale) {
     setLabel(guideDist, "?");
     setLabel(guideUnit, "신호 끊김");
-  } else if (!hasFix || distanceM == 0xFFFF) {
+  } else if (!hasFix) {
     setLabel(guideDist, "--");
     setLabel(guideUnit, "GPS 없음 · 북쪽");
+  } else if (distanceM == 0xFFFF) {
+    // 내 GPS 는 잡혔지만 목적지(또는 친구) 좌표를 모름. 예전엔 여기도 'GPS 없음'으로 떠서 헷갈렸음 (실물 2026-12-13)
+    setLabel(guideDist, "--");
+    setLabel(guideUnit, "위치 미저장 · 북쪽");
   } else if (distanceM >= 1000) {
     snprintf(buf, sizeof(buf), "%u.%u", distanceM / 1000, (distanceM % 1000) / 100);
     setLabel(guideDist, buf);
@@ -370,6 +452,52 @@ void setGuide(const char *name, int16_t angleDeci, uint16_t distanceM, bool hasF
     setLabel(guideDist, buf);
     setLabel(guideUnit, "m");
   }
+}
+
+void setWarmup(uint8_t accuracy) {
+  int a = accuracy > 3 ? 3 : accuracy;
+  if (a == warmLast) return;
+  warmLast = a;
+  for (int i = 0; i < 3; i++) lv_obj_set_style_bg_color(warmSegs[i], i < a ? (a >= 2 ? kGreen : kYellow) : kDark, 0);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "정확도 %d/3", a);
+  setLabel(warmText, buf);
+}
+
+void setAdminMenu(const MenuItem &m, size_t index, size_t count) {
+  setLabel(menuName, m.name);
+  setLabel(menuDesc, m.desc);
+  setLabel(menuTag, m.tag);
+  setVisible(menuTag, *m.tag != 0);
+  setOkChip(menuTag, m.tagOk, menuTagOk);
+  setDots(menuDots, index, count);
+}
+
+void setCal(const CalView &v) {
+  setLabel(calTitle, v.title);
+  setLabel(calTag, v.tag);
+  setVisible(calTag, *v.tag != 0);
+  setLabel(calGuide, v.guide);
+  setLabel(calValue, v.value);
+  setLabel(calUnit, v.unit);
+  int p = v.progress > 100 ? 100 : v.progress;
+  if (p != calLastProgress) {
+    calLastProgress = p;
+    setVisible(calBar, p >= 0);
+    if (p >= 0) {
+      lv_obj_set_width(calBarFill, 218 * p / 100);
+      lv_obj_set_style_bg_color(calBarFill, p >= 100 ? kGreen : kYellow, 0);
+    }
+  }
+  char item[kMaxItemText];
+  if (v.count > 1)
+    snprintf(item, sizeof(item), "◀ %s ▶", v.item);
+  else
+    snprintf(item, sizeof(item), "%s", v.item);
+  setLabel(calItem, item);
+  setLabel(calNote, v.note);
+  setVisible(calNote, *v.note != 0);
+  setOkChip(calNote, v.noteOk, calNoteOk);
 }
 
 void setArrived(const char *name, uint8_t icon) {

@@ -263,8 +263,61 @@ _KTTTKTTTTKTTTK_
 _KCCKKTTTTKKCCK_
 __KK_KBBBBK_KK__
 _____KK__KK_____""",
+    # 학교 시연용 (2026-12-13): 공대 = 톱니바퀴, 교양동 = 책, 운동장 = 축구공
+    "gear": """
+______KKKK______
+___KK_KYYK_KK___
+__KYYKKYYKKYYK__
+__KYYYYYYYYYYK__
+___KYYYYYYYYK___
+_KKKYYYKKYYYKKK_
+KYYYYYKCCKYYYYYK
+KYYYYKCCCCKYYYYK
+KYYYYKCCCCKYYYYK
+KYYYYYKCCKYYYYYK
+_KKKYYYKKYYYKKK_
+___KYYYYYYYYK___
+__KYyYYYYYYyYK__
+__KyyKKyyKKyyK__
+___KK_KyyK_KK___
+______KKKK______""",
+    "book": """
+________________
+________________
+_KKKKKK__KKKKKK_
+KBBBBBBKKBBBBBBK
+KBCCCCCBBCCCCCBK
+KBCKKKCBBCKKKCBK
+KBCCCCCBBCCCCCBK
+KBCKKKCBBCKKKCBK
+KBCCCCCBBCCCCCBK
+KBCKKCCBBCKKKCBK
+KBCCCCCBBCCCCCBK
+KBCCCCCBBCCCCCBK
+KBBBBBBKKBBBBBBK
+_KKKKKKBBKKKKKK_
+_______KK_______
+________________""",
+    "ball": """
+_____KKKKKK_____
+___KKCCKKCCKK___
+__KCCCCKKCCCCK__
+_KCCCCCCCCCCCCK_
+_KKCCCCKKCCCCKK_
+KKKCCCKKKKCCCKKK
+KKKCCKKKKKKCCKKK
+KKCCCKKKKKKCCCKK
+KCCCCCKKKKCCCCCK
+KCCCCCCCCCCCCCCK
+KCCCCCCCCCCCCCCK
+_KKCCCCCCCCCCKK_
+_KKKCCCCCCCCKKK_
+__KKKCCKKCCKKK__
+___KKCKKKKCKK___
+_____KKKKKK_____""",
 }
-ICON_ORDER = ["pin", "coaster", "flume", "viking", "drop", "ferris", "carousel", "castle", "balloon", "friend"]
+ICON_ORDER = ["pin", "coaster", "flume", "viking", "drop", "ferris", "carousel", "castle", "balloon", "friend",
+              "gear", "book", "ball"]
 
 
 def parse_icon(name, text):
@@ -307,7 +360,7 @@ def main():
         "extern const uint16_t sprite_palette[SPRITE_PALETTE_SIZE];",
         "// 화살표: [방향][ARROW_GRID*ARROW_GRID] 팔레트 번호, 0번 = 위쪽, 시계방향",
         "extern const uint8_t arrow_frames[ARROW_FRAMES][ARROW_GRID * ARROW_GRID];",
-        "// 아이콘: guidy::Icon 순서 (pin, coaster, flume, viking, drop, ferris, carousel, castle, balloon, friend)",
+        f"// 아이콘: guidy::Icon 순서 ({', '.join(ICON_ORDER)})",
         "extern const uint8_t icon_sprites[ICON_SPRITES][ICON_GRID * ICON_GRID];",
         "",
     ]

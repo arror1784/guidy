@@ -15,7 +15,8 @@
 
 namespace guidy {
 
-constexpr uint8_t PROTOCOL_VERSION = 4;  // v4: CrowPanel 재부팅 시 안내 상태 복원(MSG_CURRENT, MODE_IDLE 선택)
+constexpr uint8_t PROTOCOL_VERSION = 5;  // v5: 보정(MSG_CAL_INFO, 관리자 보정 동작)
+// v4: CrowPanel 재부팅 시 안내 상태 복원(MSG_CURRENT, MODE_IDLE 선택)
 // v3: 목적지 목록(LIST_ITEM)·선택·관리자 메시지, 이름 32바이트
 // v2: StatusPayload 에 비콘 디버그 필드 추가. StatusPayload 는 8바이트로 고정 (버전이 달라도 버전 바이트는 읽히도록)
 constexpr uint8_t kSof0 = 0xAA;
@@ -32,11 +33,12 @@ enum MsgType : uint8_t {
   MSG_NAME = 0x04,
   MSG_LIST_ITEM = 0x05,  // 목적지 목록 한 항목. Heltec 이 5초마다 전체 재방송 + LIST_REQ 에 응답
   MSG_CURRENT = 0x06,    // Heltec 의 현재 안내 상태. LIST_REQ 에 응답할 때 목록 뒤에 보냄 (CrowPanel 재부팅 복원용)
+  MSG_CAL_INFO = 0x07,   // 보정 상태 (관리자 보정 화면용, STATUS 와 같은 주기)
   // CrowPanel -> Heltec
   MSG_INPUT = 0x81,      // 디버그용 (화면 흐름은 CrowPanel 이 처리)
   MSG_SELECT = 0x82,     // 안내 대상 지정 (목적지 숫자 id 또는 일행 device id). mode=MODE_IDLE 이면 안내 끝(선택 화면으로 돌아감)
   MSG_LIST_REQ = 0x83,   // 목록 다시 보내 달라
-  MSG_ADMIN = 0x84,      // 관리자 동작 (위치 저장, GPS 전환)
+  MSG_ADMIN = 0x84,      // 관리자 동작 (위치 저장, GPS 전환, 보정)
 };
 
 enum Mode : uint8_t {
@@ -62,8 +64,36 @@ enum InputEvent : uint8_t {
 };
 
 enum AdminAction : uint8_t {
-  ADMIN_SAVE_HERE = 1,   // 지금 위치를 targetId 목적지 좌표로 저장
-  ADMIN_TOGGLE_SIM = 2,  // 실제 GPS <-> 가상 GPS
+  ADMIN_SAVE_HERE = 1,    // 지금 위치를 targetId 목적지 좌표로 저장
+  ADMIN_TOGGLE_SIM = 2,   // 실제 GPS <-> 가상 GPS
+  ADMIN_COMPASS_CAL = 3,  // 나침반(BNO085) 보정 시작 → 정확도 3 이 유지되면 센서에 저장
+  ADMIN_NORTH_SET = 4,    // 지금 기기 정면 = 진북 → 장착 방향 보정값 저장
+  ADMIN_BEACON_CAL = 5,   // targetId 목적지 비콘을 5초 측정 → 그 자리를 도착 경계로 저장
+  ADMIN_CAL_STOP = 6,     // 진행 중인 보정 중단 (보정 화면을 나감)
+};
+
+// 보정 종류 / 진행 단계 (MSG_CAL_INFO)
+enum CalKind : uint8_t {
+  CAL_NONE = 0,
+  CAL_COMPASS = 1,
+  CAL_NORTH = 2,
+  CAL_BEACON = 3,
+  CAL_POSITION = 4,  // CrowPanel 화면 구분용 (Heltec 은 ADMIN_SAVE_HERE 로 처리)
+};
+
+enum CalPhase : uint8_t {
+  CAL_IDLE = 0,
+  CAL_RUNNING = 1,
+  CAL_DONE = 2,
+  CAL_FAILED = 3,
+};
+
+enum CalFlags : uint8_t {
+  CALF_COMPASS_SAVED = 1 << 0,  // 나침반 보정을 센서에 저장한 적 있음 (최초 1회)
+  CALF_NORTH_SAVED = 1 << 1,    // 북쪽(장착 방향) 보정값 저장됨 (최초 1회)
+  CALF_IMU_VIRTUAL = 1 << 2,    // 가상 IMU 빌드
+  CALF_GPS_FIX = 1 << 3,        // 실제 GPS 위치 있음
+  CALF_GPS_SIM = 1 << 4,        // 가상 GPS 사용 중 (위치 저장 안 됨)
 };
 
 #pragma pack(push, 1)
@@ -127,6 +157,20 @@ struct CurrentPayload {    // MSG_CURRENT
   uint8_t active;          // 1 = 안내 중 (CrowPanel 이 안내/도착 화면에 있었음)
 };
 
+struct CalInfoPayload {    // MSG_CAL_INFO
+  uint8_t kind;            // CalKind: 진행 중이거나 마지막으로 끝난 보정
+  uint8_t phase;           // CalPhase
+  uint8_t progress;        // 0~100
+  uint8_t targetId;        // 비콘 보정 대상 목적지 id
+  uint8_t flags;           // CalFlags
+  uint8_t satellites;      // 실제 GPS 위성 수
+  int16_t headingDeci;     // 지금 기기 정면 방향 (진북 기준, 0.1°)
+  uint8_t coordMask;       // 목록 index 별 좌표 저장 여부 (bit i)
+  uint8_t beaconCalMask;   // 목록 index 별 비콘 도착 경계 보정 여부 (bit i)
+  int8_t rssi[kMaxListItems];       // 목록 index 별 비콘 걸러진 RSSI, kNoRssi = 신호 없음/비콘 없음
+  int8_t threshold[kMaxListItems];  // 목록 index 별 도착 기준 RSSI
+};
+
 struct ListReqPayload {    // MSG_LIST_REQ
   uint8_t reserved;
 };
@@ -154,6 +198,7 @@ static_assert(sizeof(NamePayload) <= kMaxPayload, "NamePayload too big");
 static_assert(sizeof(ListItemPayload) == 37, "ListItemPayload layout");
 static_assert(sizeof(AdminPayload) == 2, "AdminPayload layout");
 static_assert(sizeof(CurrentPayload) == 3, "CurrentPayload layout");
+static_assert(sizeof(CalInfoPayload) == 26, "CalInfoPayload layout");
 
 // UTF-8 문자열을 cap 바이트 버퍼에 복사. 한글(3바이트)이 중간에 잘리지 않도록 글자 경계에서 자름.
 // 잘렸으면 true
