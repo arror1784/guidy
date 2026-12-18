@@ -64,6 +64,9 @@ void position(double &lat, double &lon) {
   }
 }
 
+float hdop() { return gps.hdop.isValid() && gps.hdop.age() < 3000 ? static_cast<float>(gps.hdop.hdop()) : 99.0f; }
+uint8_t stableSamples() { return static_cast<uint8_t>(avg.count()); }
+
 uint8_t satellites() { return gps.satellites.isValid() ? static_cast<uint8_t>(gps.satellites.value()) : 0; }
 
 uint8_t fixType() {

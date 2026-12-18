@@ -301,7 +301,8 @@ static void handleFrame() {
       apply(flow.onStatus(st.compassAccuracy, now));
       if (flow.screen() == SCREEN_WARMUP) ui::setWarmup(st.compassAccuracy);
       if (flow.screen() == SCREEN_CAL) refreshCal();
-      if (st.debugFlags & DEBUG_SHOW_BEACON) {
+      // 비콘 RSSI 줄은 관리자 모드에서만 (일반 사용자 화면에는 안 보이게, 2026-12-14)
+      if ((st.debugFlags & DEBUG_SHOW_BEACON) && flow.admin()) {
         char dbg[32];
         if (st.beaconRssi == kNoRssi)
           snprintf(dbg, sizeof(dbg), "BLE -- / %d", st.beaconThreshold);

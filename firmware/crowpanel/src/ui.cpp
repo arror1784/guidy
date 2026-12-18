@@ -351,6 +351,9 @@ void create() {
   lv_obj_set_size(batteryBox, 40, 20);
   lv_obj_set_style_border_color(batteryBox, kCream, 0);
   lv_obj_set_style_border_width(batteryBox, 3, 0);
+  // 안쪽을 남색으로 채움: 도착 화면(초록 배경)에서 초록 잔량 막대가 배경에 묻혀 빈 배터리처럼 보였음
+  lv_obj_set_style_bg_color(batteryBox, kNavy, 0);
+  lv_obj_set_style_bg_opa(batteryBox, LV_OPA_COVER, 0);
   lv_obj_align(batteryBox, LV_ALIGN_CENTER, 0, -200);
   lv_obj_t *nub = makeBox(top, 4, 8, kCream);
   lv_obj_align(nub, LV_ALIGN_CENTER, 22, -200);

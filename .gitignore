@@ -3,3 +3,7 @@
 .omc/
 .DS_Store
 *.swp
+
+# 깃에 올리지 않음 (로컬 전용)
+docs/
+firmware/sim/

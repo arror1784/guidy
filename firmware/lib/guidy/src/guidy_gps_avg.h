@@ -14,6 +14,7 @@ class GpsAverager {
     if (count_ < N) count_++;
   }
   bool ready() const { return count_ > 0; }
+  size_t count() const { return count_; }
   void get(double &lat, double &lon) const {
     double a = 0, b = 0;
     for (size_t i = 0; i < count_; i++) {

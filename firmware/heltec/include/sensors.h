@@ -27,6 +27,8 @@ void poll();
 bool hasFix();
 void position(double &lat, double &lon);  // 멈춰 있을 땐 최근 평균
 uint8_t satellites();
+float hdop();               // 위치 정밀도 저하율 (작을수록 정확, 모르면 99)
+uint8_t stableSamples();    // 멈춰 있는 동안 모은 평균 샘플 수 (1초에 1개, 최대 8)
 uint8_t fixType();  // 0 없음, 1 2D, 2 3D(추정)
 uint32_t bytesReceived();
 uint32_t sentencesOk();      // 체크섬 통과한 NMEA 문장 수 (0 이면 모듈/배선/보레이트 문제)

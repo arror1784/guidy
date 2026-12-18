@@ -1,7 +1,7 @@
 {
   "destinations": [
-    { "id": 1, "key": "eng",     "name": "공대",          "icon": "gear", "beacon": 1 },
-    { "id": 2, "key": "liberal", "name": "인사례 교양동", "icon": "book", "beacon": 2 },
-    { "id": 3, "key": "field",   "name": "운동장",        "icon": "ball", "beacon": 3 }
+    {"id": 1, "key": "eng", "name": "공대", "icon": "gear", "beacon": 1, "lat": 36.356259, "lon": 127.420035},
+    {"id": 2, "key": "liberal", "name": "인사례 교양동", "icon": "book", "beacon": 2, "lat": 36.354812, "lon": 127.421757},
+    {"id": 3, "key": "field", "name": "운동장", "icon": "ball", "beacon": 3, "lat": 36.353377, "lon": 127.420265}
   ]
 }

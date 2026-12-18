@@ -112,9 +112,21 @@ static void posGet(double &lat, double &lon) {
     gnss::position(lat, lon);
 }
 
+static const struct PeerTable::Entry *selectedPeer();
+
+// 지금 안내 대상의 좌표 (목적지 또는 선택한 친구)
+static bool currentTarget(double &lat, double &lon) {
+  if (mode == MODE_DESTINATION) return destTarget(destIdx, lat, lon);
+  const PeerTable::Entry *p = selectedPeer();
+  if (!p || !(p->flags & PEER_FLAG_GPS_FIX)) return false;
+  lat = p->latE7 / 1e7;
+  lon = p->lonE7 / 1e7;
+  return true;
+}
+
 static void simRestart() {
   double tl, to;
-  if (!destTarget(destIdx, tl, to)) simBase(tl, to);
+  if (!currentTarget(tl, to)) simBase(tl, to);
   gpsSim.startNear(tl, to, SIM_START_DISTANCE_M, SIM_START_FROM_BEARING);
   lastSimUpdate = millis();
 }
@@ -128,8 +140,6 @@ static void setSimGps(bool on) {
   Serial.printf("[gps] source = %s\n", on ? "SIMULATED" : "real GNSS");
   showNotice(on ? "가상 GPS 켜짐" : "실제 GPS 켜짐", 0);
 }
-
-static const struct PeerTable::Entry *selectedPeer();
 
 static void simUpdate(uint32_t now) {
   if (!simGps) return;
@@ -297,19 +307,40 @@ static void sendNav(uint32_t now) {
 
 // ---------------- CrowPanel 요청 처리 ----------------
 
-static void saveHere(size_t idx) {
+// 위치 저장 품질 조건: 위성이 막 잡혔거나 흔들릴 때 저장하면 수십 m 어긋남 (실물 2026-12-14)
+constexpr uint8_t SAVE_MIN_SATS = 5;
+constexpr float SAVE_MAX_HDOP = 2.5f;
+constexpr uint8_t SAVE_MIN_STABLE = 8;  // 멈춰서 8초 동안 모은 평균으로 저장
+
+// 저장해도 되는 GPS 상태인지. 아니면 화면에 이유를 띄우고 false
+static bool gpsReadyToSave() {
   if (simGps) {
-    showNotice("가상 GPS라 저장 안 함", 0);  // 가상 위치를 실제 목적지 좌표로 저장하지 않음
-    return;
+    showNotice("가상 GPS라 저장 안 함", 0);
+    return false;
   }
   if (!gnss::hasFix()) {
     showNotice("GPS 없음 · 저장 못 함", 0);
-    return;
+    return false;
   }
+  if (gnss::satellites() < SAVE_MIN_SATS || gnss::hdop() > SAVE_MAX_HDOP) {
+    Serial.printf("[dest] save refused: sats=%u hdop=%.1f\n", gnss::satellites(), gnss::hdop());
+    showNotice("GPS 약함 · 잠시 후 다시", 0);
+    return false;
+  }
+  if (gnss::stableSamples() < SAVE_MIN_STABLE) {
+    showNotice("8초 가만히 선 뒤 다시", 0);
+    return false;
+  }
+  return true;
+}
+
+static void saveHere(size_t idx) {
+  if (!gpsReadyToSave()) return;  // 가상 GPS·GPS 없음·약함·움직임이면 저장 안 함
   double lat, lon;
   gnss::position(lat, lon);
   if (dest::saveCoord(idx, lat, lon)) {
-    Serial.printf("[dest] saved %s = %.7f, %.7f\n", dest::at(idx).key, lat, lon);
+    Serial.printf("[dest] saved %s = %.7f, %.7f (sats=%u hdop=%.1f)\n", dest::at(idx).key, lat, lon, gnss::satellites(),
+                  gnss::hdop());
     showNotice("여기 저장됨!", 0);
   } else {
     showNotice("저장 실패", 0);
@@ -452,6 +483,7 @@ static void handlePanelFrame() {
         guideActive = true;
         mode = MODE_PARTY;
         peerId = sel.targetId;
+        if (simGps) simRestart();  // 가상 GPS 는 친구에게서 40m 떨어진 곳부터 다시 걸음
       }
       Serial.printf("[panel] select mode=%u id=%u\n", sel.mode, sel.targetId);
       break;
@@ -509,6 +541,8 @@ static void printSummary() {
                 gnss::hasFix(), gnss::satellites(), static_cast<unsigned long>(gnss::satellitesInView()), lat, lon,
                 static_cast<unsigned long>(gnss::bytesReceived()), static_cast<unsigned long>(gnss::sentencesOk()),
                 static_cast<unsigned long>(gnss::sentencesFailed()));
+  Serial.printf("[sum] gps quality hdop=%.1f stable=%u/8 (저장 조건: 위성 %u+ · hdop %.1f 이하 · 8초 정지)\n", gnss::hdop(),
+                gnss::stableSamples(), SAVE_MIN_SATS, SAVE_MAX_HDOP);
   Serial.printf("[sum] imu ok=%d acc=%u raw=%.1f offset=%.1f true=%.1f recoveries=%lu\n", imu::ok(),
                 imu::accuracy(), imu::rawHeadingDeg(), imu::mountOffset(), headingFilter.value(),
                 static_cast<unsigned long>(imu::recoveries()));
@@ -533,6 +567,21 @@ static void handleCommand(const String &cmd) {
     imu::setVirtualHeading(static_cast<float>(wrap360(trueDeg - DECLINATION_DEG - imu::mountOffset())));
     headingFilter.reset();
     Serial.printf("[imu] virtual heading = %.1f deg (true north)\n", trueDeg);
+    return;
+  }
+  if (cmd.startsWith("dp ")) {  // dp <목적지 id> <위도>,<경도> : 핸드폰 등으로 잰 좌표를 직접 저장
+    String rest = cmd.substring(3);
+    rest.trim();
+    int sp = rest.indexOf(' '), comma = rest.indexOf(',');
+    int idx = sp > 0 ? dest::indexOfId(static_cast<uint8_t>(rest.substring(0, sp).toInt())) : -1;
+    double lat = rest.substring(sp + 1, comma).toDouble(), lon = rest.substring(comma + 1).toDouble();
+    if (idx < 0 || comma < sp || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) {
+      Serial.println("[dest] !! 형식: dp <id> <위도>,<경도>  예) dp 1 36.3565,127.4198  (id 는 p 로 확인)");
+      return;
+    }
+    if (dest::saveCoord(static_cast<size_t>(idx), lat, lon))
+      Serial.printf("[dest] saved %s = %.7f, %.7f (직접 입력)\n", dest::at(static_cast<size_t>(idx)).key, lat, lon);
+    dest::print();
     return;
   }
   if (cmd == "n") {
