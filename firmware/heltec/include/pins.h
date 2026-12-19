@@ -4,7 +4,7 @@
 // 출처: Heltec V4.3.1 데이터시트, Meshtastic firmware variants/esp32s3/heltec_v4/variant.h
 // ⚠ V4-R8(ESP32-S3R8) 은 핀이 다름 (Vext=40, VGNSS=42). 보드의 칩 각인이 S3R2 인지 확인할 것.
 //
-// 인수인계 문서 대비 변경:
+// 초기 설계 대비 변경:
 //   - BNO085 SDA/SCL 을 5/6 → 47/48 로 이동.
 //     GPIO5 는 V4.3 보드에서 LoRa FEM(KCT8103L) CTX 제어 핀이라 I2C 로 쓰면 LoRa 수신이 망가짐.
 //   - 배터리 ADC 는 외부 분압(GPIO3) 유지. 보드 내장 VBAT_Read(GPIO1)는 Heltec 배터리 커넥터용이라
